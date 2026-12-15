@@ -62,6 +62,13 @@ static void commit_log_print_value(FILE *log_file, int width, uint64_t val)
 static void commit_log_print_insn(processor_t *p, reg_t pc, insn_t insn)
 {
   FILE *log_file = p->get_log_file();
+  // A co-simulator needs the write log even without a text trace.
+  if (!log_file)
+    return;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (p->is_ibex() && !p->print_ibex_commits())
+    return;
+#endif
 
   auto& reg = p->get_state()->log_reg_write;
   auto& load = p->get_state()->log_mem_read;
@@ -173,11 +180,19 @@ static inline reg_t execute_insn_logged(processor_t* p, reg_t pc, insn_fetch_t f
   try {
     npc = fetch.func(p, fetch.insn, pc);
     if (npc != PC_SERIALIZE_BEFORE) {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+      if (p->is_ibex())
+        p->ibex_retire(pc, fetch.insn);
+#endif
       if (p->get_log_commits_enabled()) {
         commit_log_print_insn(p, pc, fetch.insn);
       }
      }
   } catch (wait_for_interrupt_t &t) {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+      if (p->is_ibex())
+        p->ibex_retire(pc, fetch.insn);
+#endif
       if (p->get_log_commits_enabled()) {
         commit_log_print_insn(p, pc, fetch.insn);
       }
@@ -211,6 +226,16 @@ bool processor_t::slow_path() const
 void processor_t::step(size_t n)
 {
   mmu_t* _mmu = mmu;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (is_ibex()) {
+    ibex_stepping = true;
+    state.last_inst_pc = PC_INVALID;
+    state.ibex_trap.reset();
+    commit_log_reset(this);
+    // Only RVFI events cause a step. Time spent asleep has no RVFI event.
+    in_wfi = false;
+  }
+#endif
 
   if (!state.debug_mode) {
     if (halt_request == HR_REGULAR) {
@@ -377,4 +402,7 @@ void processor_t::step(size_t n)
 
     n -= instret;
   }
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  ibex_stepping = false;
+#endif
 }

@@ -287,6 +287,10 @@ mseccfg_csr_t::mseccfg_csr_t(processor_t* const proc, const reg_t addr):
 
 void mseccfg_csr_t::verify_permissions(insn_t insn, bool write) const {
   basic_csr_t::verify_permissions(insn, write);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex() && proc->n_pmp > 0)
+    return;
+#endif
   if (!proc->extension_enabled(EXT_SMEPMP) &&
       !proc->extension_enabled(EXT_SMMPM) &&
       !proc->extension_enabled(EXT_ZICFILP) &&
@@ -384,6 +388,10 @@ epc_csr_t::epc_csr_t(processor_t* const proc, const reg_t addr):
 }
 
 reg_t epc_csr_t::read() const noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex())
+    return uint32_t(val); // EPC CSRs keep bit 1 even when C is disabled.
+#endif
   return val & proc->pc_alignment_mask();
 }
 
@@ -403,6 +411,13 @@ reg_t tvec_csr_t::read() const noexcept {
 }
 
 bool tvec_csr_t::unlogged_write(const reg_t val) noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex()) {
+    this->val = address == CSR_MTVEC ? (val & 0xffffff00) | 1 :
+                (val & 0xfffffffc) | ((val & 3) == 1);
+    return true;
+  }
+#endif
   this->val = val & ~(reg_t)2;
   return true;
 }
@@ -414,6 +429,10 @@ cause_csr_t::cause_csr_t(processor_t* const proc, const reg_t addr):
 
 reg_t cause_csr_t::read() const noexcept {
   reg_t val = basic_csr_t::read();
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex())
+    return (val & 0x1f) | ((val & 0xc0000000) == 0xc0000000 ? 0xffffffe0 : val & 0x80000000);
+#endif
   // When reading, the interrupt bit needs to adjust to xlen. Spike does
   // not generally support dynamic xlen, but this code was (partly)
   // there since at least 2015 (ea58df8 and c4350ef).
@@ -432,6 +451,12 @@ base_status_csr_t::base_status_csr_t(processor_t* const proc, const reg_t addr):
 }
 
 reg_t base_status_csr_t::compute_sstatus_write_mask() const noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex())
+    return (proc->extension_enabled('S') ? SSTATUS_SIE | SSTATUS_SPIE |
+            SSTATUS_SPP | SSTATUS_SUM | SSTATUS_MXR : 0) |
+           (proc->extension_enabled(EXT_ZICFILP) ? SSTATUS_SPELP : 0);
+#endif
   // If a configuration has FS bits, they will always be accessible no
   // matter the state of misa.
   const bool has_fs = (proc->extension_enabled('S') || proc->extension_enabled('F')) && !proc->extension_enabled(EXT_ZFINX);
@@ -712,6 +737,10 @@ reg_t misa_csr_t::dependency(const reg_t val, const char feature, const char dep
 }
 
 bool misa_csr_t::unlogged_write(const reg_t val) noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex())
+    return false;
+#endif
   const reg_t old_misa = read();
 
   // the write is ignored if increasing IALIGN would misalign the PC
@@ -800,6 +829,12 @@ mip_csr_t::mip_csr_t(processor_t* const proc, const reg_t addr):
 }
 
 void mip_csr_t::write_with_mask(const reg_t mask, const reg_t val) noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex()) {
+    backdoor_write_with_mask(mask & IBEX_IRQ_MASK, val);
+    return;
+  }
+#endif
   if (!(state->mvien->read() & MIP_SEIP) && (mask & MIP_SEIP))
     state->mvip->write_with_mask(MIP_SEIP, val); // mvip.SEIP is an alias of mip.SEIP when mvien.SEIP=0
   mip_or_mie_csr_t::write_with_mask(mask & ~MIP_SEIP, val);
@@ -814,6 +849,10 @@ void mip_csr_t::backdoor_write_with_mask(const reg_t mask, const reg_t val) noex
 }
 
 reg_t mip_csr_t::write_mask() const noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex())
+    return 0; // Only the RTL interrupt pins drive mip.
+#endif
   // MIP_STIP is writable unless SSTC exists and STCE is set in MENVCFG
   const reg_t supervisor_ints = proc->extension_enabled('S') ? MIP_SSIP | ((state->menvcfg->read() &  MENVCFG_STCE) ? 0 : MIP_STIP) | MIP_SEIP : 0;
   const reg_t lscof_int = proc->extension_enabled(EXT_SSCOFPMF) ? MIP_LCOFIP : 0;
@@ -833,6 +872,10 @@ mie_csr_t::mie_csr_t(processor_t* const proc, const reg_t addr):
 }
 
 reg_t mie_csr_t::write_mask() const noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex())
+    return IBEX_IRQ_MASK;
+#endif
   const reg_t supervisor_ints = proc->extension_enabled('S') ? MIP_SSIP | MIP_STIP | MIP_SEIP : 0;
   const reg_t lscof_int = proc->extension_enabled(EXT_SSCOFPMF) ? MIP_LCOFIP : 0;
   const reg_t hypervisor_ints = proc->extension_enabled('H') ? MIP_HS_MASK : 0;
@@ -1174,6 +1217,15 @@ void wide_counter_csr_t::bump(const reg_t howmuch) noexcept {
 }
 
 bool wide_counter_csr_t::unlogged_write(const reg_t val) noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  // SpikeCosim::set_mcycle writes low+2, then a carry-adjusted high
+  // word, expecting one decrement per half. Architectural CSRW and the
+  // native 64-bit ibex_set_mcycle() path never use this legacy convention.
+  if (proc->ibex_backdoor() && address == CSR_MCYCLE) {
+    ibex_sync(val - 1);
+    return false;
+  }
+#endif
   // Because writing a CSR serializes the simulator and is followed by a
   // bump, back-to-back writes with no intervening bump should never occur.
   assert(!written);
@@ -1344,6 +1396,11 @@ tselect_csr_t::tselect_csr_t(processor_t* const proc, const reg_t addr):
 }
 
 bool tselect_csr_t::unlogged_write(const reg_t val) noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex())
+    return state->debug_mode && proc->TM.count() &&
+           basic_csr_t::unlogged_write(std::min<reg_t>(val, proc->TM.count() - 1));
+#endif
   return basic_csr_t::unlogged_write((val < proc->TM.count()) ? val : read());
 }
 
@@ -1467,6 +1524,12 @@ bool dcsr_csr_t::unlogged_write(const reg_t val) noexcept {
   ebreakvu = proc->extension_enabled('H') ? get_field(val, CSR_DCSR_EBREAKVU) : false;
   v = proc->extension_enabled('H') ? get_field(val, CSR_DCSR_V) : false;
   mprven = get_field(val, CSR_DCSR_MPRVEN);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex()) {
+    mprven = false;
+    prv = proc->legalize_privilege(prv);
+  }
+#endif
   pelp = proc->extension_enabled(EXT_ZICFILP) ?
          static_cast<elp_t>(get_field(val, DCSR_PELP)) : elp_t::NO_LP_EXPECTED;
   cetrig = proc->extension_enabled(EXT_SMDBLTRP) ? get_field(val, DCSR_CETRIG) : false;

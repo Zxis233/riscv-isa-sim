@@ -575,6 +575,11 @@ class wide_counter_csr_t: public csr_t {
   // Always returns full 64-bit value
   virtual reg_t read() const noexcept override;
   void bump(const reg_t howmuch) noexcept;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  // RVFI supplies the value visible to the next instruction. Do not arm
+  // the explicit CSR-write suppression or generate a register-log entry.
+  void ibex_sync(reg_t value) noexcept { val = value; written = false; }
+#endif
  protected:
   virtual bool unlogged_write(const reg_t val) noexcept override;
  private:

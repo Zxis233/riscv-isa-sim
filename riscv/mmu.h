@@ -328,6 +328,12 @@ public:
       insn |= (insn_bits_t)fetch_insn_parcel(addr + 6) << 48;
     }
 
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    // Ibex triggers match the instruction PC, not the second parcel of
+    // a 32-bit instruction. Fetch faults have priority over the match.
+    if (proc->is_ibex() && check_triggers_fetch)
+      check_triggers(triggers::OPERATION_EXECUTE, addr, proc->get_state()->v);
+#endif
     insn_fetch_t fetch = {proc->decode_insn(insn), insn};
     entry->tag = addr;
     entry->next = &icache[icache_index(addr + length)];

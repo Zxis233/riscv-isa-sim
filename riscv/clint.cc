@@ -114,6 +114,10 @@ void clint_t::tick(reg_t rtc_ticks)
 
   for (const auto& [hart_id, hart] : sim->get_harts()) {
     hart->state.time->sync(mtime);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    if (hart->is_ibex())
+      continue; // The testbench supplies both samples of MTIP.
+#endif
     hart->state.mip->backdoor_write_with_mask(MIP_MTIP, mtime >= mtimecmp[hart_id] ? MIP_MTIP : 0);
   }
 }

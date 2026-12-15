@@ -47,6 +47,16 @@ processor_t::processor_t(const char* isa_str, const char* priv_str,
 {
   VU.p = this;
   TM.proc = this;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (is_ibex()) {
+    if (xlen != 32 || ibex->mhpm_count > N_HPMCOUNTERS ||
+        ibex->mhpm_width < 1 || ibex->mhpm_width > 64 ||
+        ibex->debug_start > ibex->debug_end)
+      throw std::invalid_argument("Invalid Ibex processor configuration");
+    // RVFI always needs a write log, regardless of trace output.
+    log_commits_enabled = true;
+  }
+#endif
 
 #ifndef HAVE_INT128
   if (isa.has_any_vector()) {
@@ -152,6 +162,9 @@ void processor_t::set_histogram(bool value)
 void processor_t::enable_log_commits()
 {
   log_commits_enabled = true;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  ibex_print_commits = true;
+#endif
   mmu->flush_tlb(); // the TLB caches this setting
 }
 
@@ -163,6 +176,11 @@ void processor_t::reset()
     VU.reset();
   in_wfi = false;
 
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (is_ibex())
+    ibex_reset();
+  else
+#endif
   if (n_pmp > 0) {
     // For backwards compatibility with software that is unaware of PMP,
     // initialize PMP to permit unprivileged access to all of memory.
@@ -374,13 +392,16 @@ const char* processor_t::get_privilege_string() const
 
 void processor_t::enter_debug_mode(uint8_t cause, uint8_t extcause)
 {
-  const bool has_zicfilp = extension_enabled(EXT_ZICFILP);
   state.debug_mode = true;
   state.dcsr->update_fields(cause, extcause, state.prv, state.v, state.elp);
   state.elp = elp_t::NO_LP_EXPECTED;
   set_privilege(PRV_M, false);
   state.dpc->write(state.pc);
   state.pc = DEBUG_ROM_ENTRY;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (is_ibex())
+    state.pc = ibex->debug_entry;
+#endif
   in_wfi = false;
 }
 
@@ -411,6 +432,13 @@ void processor_t::take_trap(trap_t& t, reg_t epc)
   }
 
   if (state.debug_mode) {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    if (is_ibex()) {
+      state.pc = t.cause() == CAUSE_BREAKPOINT ? ibex->debug_entry : ibex->debug_tvec;
+      state.ibex_trap = ibex_trap_t{epc, t.cause(), t.get_tval()};
+      return;
+    }
+#endif
     if (t.cause() == CAUSE_BREAKPOINT) {
       state.pc = DEBUG_ROM_ENTRY;
     } else {
@@ -422,6 +450,13 @@ void processor_t::take_trap(trap_t& t, reg_t epc)
   // By default, trap to M-mode, unless delegated to HS-mode or VS-mode
   reg_t vsdeleg, hsdeleg;
   reg_t bit = t.cause();
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (is_ibex()) {
+    ibex_record_trap(t, epc);
+    if (bit == IBEX_NMI_INTERNAL)
+      bit = IBEX_NMI; // Both NMIs use vector 31, but mcause retains the source.
+  }
+#endif
   bool curr_virt = state.v;
   const reg_t interrupt_bit = (reg_t)1 << (max_xlen - 1);
   bool interrupt = (bit & interrupt_bit) != 0;
@@ -617,6 +652,15 @@ void processor_t::disasm(insn_t insn)
 void processor_t::put_csr(int which, reg_t val)
 {
   val = zext_xlen(val);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  // The MU-era DPI adapter rewrites mstatus after every CSR instruction.
+  // Its fixup omits all supervisor state, including the saved landing pad.
+  if (ibex_backdoor() && which == CSR_MSTATUS) {
+    constexpr reg_t fields = MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPRV |
+                             MSTATUS_MPP | MSTATUS_TW;
+    val = (state.mstatus->read() & ~fields) | (val & fields);
+  }
+#endif
   auto search = state.csrmap.find(which);
   if (search != state.csrmap.end()) {
     search->second->write(val);

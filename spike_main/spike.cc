@@ -52,6 +52,9 @@ static void help(int exit_code = 1)
   fprintf(stderr, "  --l2=<S>:<W>:<B>        B both powers of 2).\n");
   fprintf(stderr, "  --big-endian          Use a big-endian memory system.\n");
   fprintf(stderr, "  --misaligned          Support misaligned memory accesses\n");
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  fprintf(stderr, "  --ibex-cosim          Use the single-hart RV32 Ibex reference model\n");
+#endif
   fprintf(stderr, "  --device=<name>       Attach MMIO plugin device from an --extlib library,\n");
   fprintf(stderr, "                          specify --device=<name>,<args> to pass down extra args.\n");
   fprintf(stderr, "  --log-cache-miss      Generate a log of cache miss\n");
@@ -390,6 +393,12 @@ int main(int argc, char** argv)
   parser.option(0, "l2", 1, [&](const char* s){l2.reset(cache_sim_t::construct(s, "L2$"));});
   parser.option(0, "big-endian", 0, [&](const char UNUSED *s){cfg.endianness = endianness_big;});
   parser.option(0, "misaligned", 0, [&](const char UNUSED *s){cfg.misaligned = true;});
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  parser.option(0, "ibex-cosim", 0, [&](const char*) {
+    cfg.ibex.emplace();
+    cfg.misaligned = true;
+  });
+#endif
   parser.option(0, "log-cache-miss", 0, [&](const char UNUSED *s){log_cache = true;});
   parser.option(0, "isa", 1, [&](const char* s){cfg.isa = s;});
   parser.option(0, "pmpregions", 1, [&](const char* s){cfg.pmpregions = atoul_safe(s);});
@@ -517,6 +526,13 @@ int main(int argc, char** argv)
     cfg.hartids = default_hartids;
   }
 
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (cfg.ibex && (cfg.nprocs() != 1 || strncasecmp(cfg.isa, "rv32", 4) != 0 ||
+                   cfg.pmpregions > 16 || cfg.endianness != endianness_little)) {
+    std::cerr << "--ibex-cosim requires one little-endian RV32 hart and at most 16 PMP regions\n";
+    return 1;
+  }
+#endif
   sim_t s(&cfg, halted,
       mems, plugin_device_factories, htif_args, dm_config, log_path, dtb_enabled, dtb_file,
       socket,

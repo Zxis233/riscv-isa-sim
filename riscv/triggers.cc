@@ -67,6 +67,11 @@ bool trigger_t::common_match(processor_t * const proc, bool use_prev_prv) const 
   auto prv = use_prev_prv ? state->prev_prv : state->prv;
   auto v = use_prev_prv ? state->prev_v : state->v;
 
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  // An enabled Ibex execute trigger compares the PC in every privilege.
+  if (proc->is_ibex() && get_execute())
+    return true;
+#endif
   if (!mode_match(prv, v))
     return false;
 
@@ -169,6 +174,10 @@ void disabled_trigger_t::tdata1_write(processor_t * const proc, const reg_t val,
 }
 
 reg_t mcontrol_t::tdata1_read(const processor_t * const proc) const noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex())
+    return 0x28001048 | (execute ? MCONTROL_EXECUTE : 0);
+#endif
   reg_t v = 0;
   auto xlen = proc->get_xlen();
   v = set_field(v, MCONTROL_TYPE(xlen), CSR_TDATA1_TYPE_MCONTROL);
@@ -527,6 +536,19 @@ reg_t module_t::tdata1_read(unsigned index) const noexcept
 
 bool module_t::tdata1_write(unsigned index, const reg_t val) noexcept
 {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex()) {
+    if (!proc->get_state()->debug_mode && triggers[index]->get_dmode())
+      return false;
+    auto* trigger = new mcontrol_t();
+    trigger->tdata1_write(proc, 0x28001048 | (val & MCONTROL_EXECUTE), false);
+    trigger->tdata2_write(proc, tdata2_read(index));
+    delete triggers[index];
+    triggers[index] = trigger;
+    proc->trigger_updated(triggers);
+    return true;
+  }
+#endif
   if (triggers[index]->get_dmode() && !proc->get_state()->debug_mode) {
     return false;
   }

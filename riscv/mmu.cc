@@ -96,7 +96,10 @@ mmu_t::insn_parcel_t mmu_t::fetch_slow_path(reg_t vaddr)
 
   auto [tlb_hit, host_addr, paddr] = access_tlb(tlb_insn, vaddr, TLB_FLAGS);
   auto access_info = generate_access_info(vaddr, FETCH, {});
-  check_triggers(triggers::OPERATION_EXECUTE, vaddr, access_info.effective_virt);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (!proc || !proc->is_ibex())
+#endif
+    check_triggers(triggers::OPERATION_EXECUTE, vaddr, access_info.effective_virt);
 
   if (!tlb_hit) {
     paddr = translate(access_info, sizeof(insn_parcel_t));
@@ -107,7 +110,10 @@ mmu_t::insn_parcel_t mmu_t::fetch_slow_path(reg_t vaddr)
 
   auto res = perform_intrapage_fetch(vaddr, host_addr, paddr);
 
-  check_triggers(triggers::OPERATION_EXECUTE, vaddr, access_info.effective_virt, from_le(res));
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (!proc || !proc->is_ibex())
+#endif
+    check_triggers(triggers::OPERATION_EXECUTE, vaddr, access_info.effective_virt, from_le(res));
 
   return res;
 }
@@ -140,6 +146,12 @@ reg_t reg_from_bytes(size_t len, const uint8_t* bytes)
 
 bool mmu_t::mmio_ok(reg_t paddr, access_type UNUSED type)
 {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  // Address zero is regular memory in an Ibex testbench. Only the
+  // configured debug module range receives special treatment in pmp_ok.
+  if (proc && proc->is_ibex())
+    return true;
+#endif
   // Disallow access to debug region when not in debug mode
   reg_t debug_start = DEBUG_START; // suppress -Wtype-limits
   if (paddr >= debug_start && paddr - debug_start < DEBUG_SIZE && proc && !proc->state.debug_mode)
@@ -424,6 +436,14 @@ bool mmu_t::pmp_ok(reg_t addr, reg_t len, access_type type, reg_t mode, bool hlv
 {
   if (!proc || proc->n_pmp == 0)
     return true;
+
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex() && proc->state.debug_mode) {
+    const auto& c = proc->get_ibex_cfg();
+    if (addr >= c.debug_start && addr < c.debug_end && len <= c.debug_end - addr)
+      return true;
+  }
+#endif
 
   for (size_t i = 0; i < proc->n_pmp; i++) {
     // Check each 4-byte sector of the access

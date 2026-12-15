@@ -136,6 +136,24 @@ installed libraries. It needs a C++20 compiler, pkg-config and Verilator's
 `svdpi.h` (or set `SVDPI_INCLUDE` to your simulator's include directory).
 It does not require a commercial simulator.
 
+The legacy parser-based constructor supplies RV32 misaligned access support
+and records commit data even with no trace file. For new integrations set
+`cfg.ibex.emplace()` on a `cfg_t` before constructing a processor and call
+`ibex_set_mcycle()` with the full RVFI value. Set `mip->write_pre_val()`
+for interrupt arbitration and `mip->write_with_mask()` for CSR reads. Call
+`step(1)` once per retirement or trap. A trap leaves `last_inst_pc` equal
+to `PC_INVALID` and records PC, cause and trap value in `state_t::ibex_trap`.
+The co-simulator supplies HPM samples, not a cycle-accurate timing model.
+The legacy `SpikeCosim` owns the synchronous exception and double fault
+flags. For native `cfg_t` clients Spike maintains them itself.
+
+For standalone instruction experiments, an enabled build also accepts
+`spike --ibex-cosim --isa=rv32im_zicsr_zifencei --priv=msu program.elf`.
+It uses the Spike platform and boot ROM, not the Ibex testbench memory
+map. No interrupt pins are driven unless injected by a simulator client.
+The target program must configure PMP before entering a lower privilege
+mode when regions are present. Use `--log-commits` to emit a text trace.
+
 Build Steps on OpenBSD
 ----------------------
 

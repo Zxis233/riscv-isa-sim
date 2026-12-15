@@ -199,8 +199,10 @@ struct state_t
   reg_t last_inst_priv;
 #ifdef RISCV_ENABLE_IBEX_COSIM
   reg_t last_inst_pc = PC_INVALID;
+  std::optional<ibex_trap_t> ibex_trap;
   bool nmi = false;
   bool nmi_int = false;
+  uint32_t nmi_int_addr = 0;
 #endif
   int last_inst_xlen;
   int last_inst_flen;
@@ -268,7 +270,11 @@ public:
   processor_t(const isa_parser_t* isa, const char* varch, simif_t* sim,
               uint32_t id, bool halt_on_reset, FILE* log_file, std::ostream& sout);
   bool is_ibex() const { return ibex.has_value(); }
+  bool print_ibex_commits() const { return ibex_print_commits; }
+  bool ibex_backdoor() const { return legacy_ibex && !ibex_stepping; }
   const ibex_cfg_t& get_ibex_cfg() const { return ibex.value(); }
+  void ibex_set_mcycle(uint64_t value);
+  void ibex_retire(reg_t pc, insn_t insn);
   void set_ibex_flags(bool secure, bool icache);
   void set_debug_module_range(reg_t start, reg_t end);
   void set_mhpm_counter_num(reg_t count);
@@ -409,6 +415,18 @@ private:
   std::optional<ibex_cfg_t> ibex;
   bool ic_scr_key_valid = false;
   bool legacy_ibex = false;
+  bool ibex_stepping = false;
+  bool ibex_print_commits = false;
+  struct ibex_mstack_t {
+    reg_t mstatus;
+    reg_t mepc;
+    reg_t mcause;
+  };
+  std::optional<ibex_mstack_t> ibex_mstack;
+  void ibex_reset();
+  void ibex_configure_counters();
+  void ibex_take_pending_interrupt();
+  void ibex_record_trap(trap_t& t, reg_t epc);
 #endif
 
   simif_t* sim;
@@ -442,7 +460,13 @@ private:
   unsigned ziccid_flush_count = 0;
   static const unsigned ZICCID_FLUSH_PERIOD = 10;
 
-  void take_pending_interrupt() { take_interrupt(state.mip->read() & state.mie->read()); }
+  void take_pending_interrupt() {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    if (is_ibex())
+      return ibex_take_pending_interrupt();
+#endif
+    take_interrupt(state.mip->read() & state.mie->read());
+  }
   void take_interrupt(reg_t mask); // take first enabled interrupt in mask
   void take_trap(trap_t& t, reg_t epc); // take an exception
   void take_trigger_action(triggers::action_t action, reg_t breakpoint_tval, reg_t epc, bool virt);
