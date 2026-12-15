@@ -99,6 +99,9 @@
 /* Enable support for running target in either endianness */
 #undef RISCV_ENABLE_DUAL_ENDIAN
 
+/* Enable Ibex co-simulation support */
+#undef RISCV_ENABLE_IBEX_COSIM
+
 /* Define if subproject MCPPBS_SPROJ_NORM is enabled */
 #undef SOFTFLOAT_ENABLED
 

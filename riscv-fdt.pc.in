@@ -1,0 +1,10 @@
+prefix=@prefix@
+exec_prefix=@exec_prefix@
+libdir=@libdir@
+includedir=@includedir@
+
+Name: riscv-fdt
+Description: Flattened device tree library for the Ibex co-simulator
+Version: git
+Libs: -L${libdir} -lfdt
+Cflags: -I${includedir}

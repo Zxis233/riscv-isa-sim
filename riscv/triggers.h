@@ -286,6 +286,14 @@ public:
   bool tdata1_write(unsigned index, const reg_t val) noexcept;
   reg_t tdata2_read(unsigned index) const noexcept;
   bool tdata2_write(unsigned index, const reg_t val) noexcept;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  bool tdata1_write(processor_t* p, unsigned index, reg_t val) noexcept {
+    return p == proc && tdata1_write(index, val);
+  }
+  bool tdata2_write(processor_t* p, unsigned index, reg_t val) noexcept {
+    return p == proc && tdata2_write(index, val);
+  }
+#endif
   reg_t tdata3_read(unsigned index) const noexcept;
   bool tdata3_write(unsigned index, const reg_t val) noexcept;
   reg_t tinfo_read(unsigned index) const noexcept;

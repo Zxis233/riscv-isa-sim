@@ -1,5 +1,10 @@
 fdt_subproject_deps = \
 
+ifeq (@enable_ibex_cosim@,yes)
+fdt_install_lib = yes
+fdt_install_pcs = yes
+endif
+
 fdt_install_hdrs = \
 	libfdt.h \
 	fdt.h \

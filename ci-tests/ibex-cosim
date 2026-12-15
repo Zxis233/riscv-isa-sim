@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Compile against the installed public headers, as the VCS DPI build does.
+set -euo pipefail
+: "${IBEX_ROOT:?Set IBEX_ROOT to the root of the Ibex source tree}"
+if [[ -z ${SVDPI_INCLUDE:-} ]]; then
+  SVDPI_INCLUDE=$(verilator -getenv VERILATOR_ROOT)/include/vltstd
+fi
+test -f "$SVDPI_INCLUDE/svdpi.h"
+work=$(mktemp -d)
+trap 'rm -r -- "$work"' EXIT
+packages=(riscv-riscv riscv-disasm riscv-fdt riscv-fesvr)
+pkg-config --print-errors --exists "${packages[@]}"
+read -ra cflags <<<"$(pkg-config --cflags "${packages[@]}")"
+read -ra libs <<<"$(pkg-config --libs "${packages[@]}")"
+dv="$IBEX_ROOT/dv"
+"${CXX:-c++}" -std=c++20 -I"$dv/cosim" -I"$SVDPI_INCLUDE" "${cflags[@]}" \
+  "$dv/cosim/spike_cosim.cc" "$dv/cosim/cosim_dpi.cc" \
+  "$dv/uvm/core_ibex/common/ibex_cosim_agent/spike_cosim_dpi.cc" \
+  "$(dirname "$0")/ibex-dpi.cc" "${libs[@]}" -o "$work/ibex-dpi"
+"$work/ibex-dpi"

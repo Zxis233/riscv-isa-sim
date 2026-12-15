@@ -113,6 +113,29 @@ install path.
 If your system uses the `yum` package manager, you can substitute
 `yum install dtc` for the first step.
 
+### Ibex co-simulation
+
+Use a separate install prefix for the optional lowRISC Ibex DPI interface.
+The C++ ABI depends on the configuration. Compile clients against the same
+installation they load at runtime. A normal `spike` invocation retains the
+standard processor model.
+
+```sh
+mkdir build-ibex && cd build-ibex
+../configure --enable-ibex-cosim --prefix="$HOME/.local/spike-ibex" \
+    --with-target=riscv32-unknown-elf
+make -j4
+make check
+make install
+export PKG_CONFIG_PATH="$HOME/.local/spike-ibex/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+IBEX_ROOT="$HOME/ibex" ../ci-tests/ibex-cosim
+```
+
+The last command builds and runs the three Ibex DPI sources using the
+installed libraries. It needs a C++20 compiler, pkg-config and Verilator's
+`svdpi.h` (or set `SVDPI_INCLUDE` to your simulator's include directory).
+It does not require a commercial simulator.
+
 Build Steps on OpenBSD
 ----------------------
 

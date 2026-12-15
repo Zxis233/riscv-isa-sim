@@ -10,6 +10,7 @@ riscv_subproject_deps = \
 riscv_CFLAGS = -fPIC -I$(src_dir)/fdt
 
 riscv_install_shared_lib = yes
+riscv_install_config_hdr = yes
 
 riscv_install_pcs = yes
 
@@ -79,6 +80,12 @@ riscv_srcs = \
 
 riscv_test_srcs = \
   check-opcode-overlap.t.cc \
+
+ifeq (@enable_ibex_cosim@,yes)
+riscv_srcs += ibex_cosim.cc
+riscv_install_hdrs += ibex_cosim.h
+riscv_test_srcs += ibex-cosim.t.cc
+endif
 
 riscv_gen_hdrs = \
 	insn_list.h \

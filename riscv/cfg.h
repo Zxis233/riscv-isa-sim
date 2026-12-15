@@ -5,6 +5,9 @@
 #include <optional>
 #include <vector>
 #include "decode.h"
+#ifdef RISCV_ENABLE_IBEX_COSIM
+#include "ibex_cosim.h"
+#endif
 #include <cassert>
 class abstract_sim_if_t;
 
@@ -80,6 +83,10 @@ public:
   reg_t                   trigger_count;
   reg_t                   cache_blocksz;
   std::optional<abstract_sim_if_t*> external_simulator;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  // A normal Spike simulation has no Ibex-specific behavior.
+  std::optional<ibex_cfg_t> ibex;
+#endif
 
   size_t nprocs() const { return hartids.size(); }
   size_t max_hartid() const { return hartids.back(); }

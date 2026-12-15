@@ -381,7 +381,14 @@ class mip_csr_t: public mip_or_mie_csr_t {
 
   // Does not log. Used by external things (clint) that wiggle bits in mip.
   void backdoor_write_with_mask(const reg_t mask, const reg_t val) noexcept;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  void write_pre_val(reg_t value) noexcept { pre_val = value; }
+  reg_t read_pre_val() const noexcept { return pre_val; }
+#endif
  private:
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  reg_t pre_val = 0;
+#endif
   virtual reg_t write_mask() const noexcept override;
 };
 

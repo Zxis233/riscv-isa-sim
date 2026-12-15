@@ -3,6 +3,7 @@
 #define _RISCV_PROCESSOR_H
 
 #include "decode.h"
+#include "cfg.h"
 #include "trap.h"
 #include "abstract_device.h"
 #include <string>
@@ -196,6 +197,11 @@ struct state_t
   commit_log_mem_t log_mem_read;
   commit_log_mem_t log_mem_write;
   reg_t last_inst_priv;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  reg_t last_inst_pc = PC_INVALID;
+  bool nmi = false;
+  bool nmi_int = false;
+#endif
   int last_inst_xlen;
   int last_inst_flen;
 
@@ -257,6 +263,18 @@ public:
               simif_t* sim, uint32_t id, bool halt_on_reset,
               FILE *log_file, std::ostream& sout_); // because of command line option --log and -s we need both
   ~processor_t();
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  // The legacy Ibex adapter passes a parsed ISA instead of a cfg_t.
+  processor_t(const isa_parser_t* isa, const char* varch, simif_t* sim,
+              uint32_t id, bool halt_on_reset, FILE* log_file, std::ostream& sout);
+  bool is_ibex() const { return ibex.has_value(); }
+  const ibex_cfg_t& get_ibex_cfg() const { return ibex.value(); }
+  void set_ibex_flags(bool secure, bool icache);
+  void set_debug_module_range(reg_t start, reg_t end);
+  void set_mhpm_counter_num(reg_t count);
+  void set_ic_scr_key_valid(bool valid) { ic_scr_key_valid = valid; }
+  bool get_ic_scr_key_valid() const { return ic_scr_key_valid; }
+#endif
 
   const isa_parser_t &get_isa() const & { return isa; }
   const cfg_t &get_cfg() const & { return *cfg; }
@@ -385,6 +403,13 @@ public:
 private:
   const isa_parser_t isa;
   const cfg_t * const cfg;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  processor_t(const cfg_t& cfg, simif_t* sim, uint32_t id,
+              bool halt_on_reset, FILE* log_file, std::ostream& sout);
+  std::optional<ibex_cfg_t> ibex;
+  bool ic_scr_key_valid = false;
+  bool legacy_ibex = false;
+#endif
 
   simif_t* sim;
   mmu_t* mmu; // main memory is always accessed via the mmu

@@ -4,10 +4,12 @@
 #define _RISCV_SIMIF_H
 
 #include <map>
+#include <string>
 #include "decode.h"
 #include "cfg.h"
 
 class processor_t;
+class isa_parser_t;
 class mmu_t;
 
 // this is the interface to the simulator used by the processors and memory
@@ -24,8 +26,15 @@ public:
   // Callback for processors to let the simulation know they were reset.
   virtual void proc_reset(unsigned id) = 0;
 
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  // The original single-hart DPI adapter predates these two methods.
+  // Keep its configuration and hart lookup local to this simulation.
+  virtual const cfg_t &get_cfg() const { return ibex_cfg; }
+  virtual const std::map<size_t, processor_t*>& get_harts() const { return ibex_harts; }
+#else
   virtual const cfg_t &get_cfg() const = 0;
   virtual const std::map<size_t, processor_t*>& get_harts() const = 0;
+#endif
 
   virtual const char* get_symbol(uint64_t paddr) = 0;
 
@@ -34,6 +43,14 @@ public:
   unsigned nprocs() const { return get_cfg().nprocs(); }
 
   mmu_t* debug_mmu;  // debug port into main memory, for use by debug_module
+#ifdef RISCV_ENABLE_IBEX_COSIM
+private:
+  friend class processor_t;
+  const cfg_t& prepare_ibex(const isa_parser_t&, uint32_t);
+  cfg_t ibex_cfg;
+  std::string ibex_isa;
+  std::map<size_t, processor_t*> ibex_harts;
+#endif
 };
 
 #endif

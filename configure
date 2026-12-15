@@ -645,6 +645,7 @@ ac_subst_vars='LTLIBOBJS
 LIBOBJS
 subprojects_enabled
 subprojects
+enable_ibex_cosim
 HAVE_DLOPEN
 BOOST_REGEX_LIB
 BOOST_ASIO_LIB
@@ -728,6 +729,7 @@ with_boost_libdir
 with_boost_asio
 with_boost_regex
 with_target
+enable_ibex_cosim
 enable_dual_endian
 '
       ac_precious_vars='build_alias
@@ -1368,6 +1370,7 @@ Optional Features:
   --enable-stow           Enable stow-based install
   --enable-optional-subprojects
                           Enable all optional subprojects
+  --enable-ibex-cosim     Build the Ibex RVFI co-simulation interface
   --enable-dual-endian    Enable support for running target in either
                           endianness
 
@@ -6660,6 +6663,31 @@ esac
 fi
 
 
+# Check whether --enable-ibex-cosim was given.
+if test ${enable_ibex_cosim+y}
+then :
+  enableval=$enable_ibex_cosim;
+else case e in #(
+  e) enable_ibex_cosim=no ;;
+esac
+fi
+
+case $enable_ibex_cosim in #(
+  yes) :
+
+
+printf "%s\n" "#define RISCV_ENABLE_IBEX_COSIM 1" >>confdefs.h
+
+    ac_config_files="$ac_config_files riscv-fdt.pc"
+
+   ;; #(
+  no) :
+     ;; #(
+  *) :
+    as_fn_error $? "--enable-ibex-cosim accepts yes or no" "$LINENO" 5 ;;
+esac
+
+
 # Check whether --enable-dual-endian was given.
 if test ${enable_dual_endian+y}
 then :
@@ -7672,6 +7700,7 @@ do
   case $ac_config_target in
     "fesvr.mk") CONFIG_FILES="$CONFIG_FILES fesvr.mk:fesvr/fesvr.mk.in" ;;
     "riscv.mk") CONFIG_FILES="$CONFIG_FILES riscv.mk:riscv/riscv.mk.in" ;;
+    "riscv-fdt.pc") CONFIG_FILES="$CONFIG_FILES riscv-fdt.pc" ;;
     "disasm.mk") CONFIG_FILES="$CONFIG_FILES disasm.mk:disasm/disasm.mk.in" ;;
     "customext.mk") CONFIG_FILES="$CONFIG_FILES customext.mk:customext/customext.mk.in" ;;
     "fdt.mk") CONFIG_FILES="$CONFIG_FILES fdt.mk:fdt/fdt.mk.in" ;;

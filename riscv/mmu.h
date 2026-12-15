@@ -376,6 +376,13 @@ public:
 
   void register_memtracer(memtracer_t*);
 
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  // Ibex checks the second beat of split accesses independently.
+  bool pmp_ok(reg_t addr, reg_t len, access_type type, reg_t mode) {
+    return pmp_ok(addr, len, type, mode, false);
+  }
+#endif
+
   int is_misaligned_enabled()
   {
     return proc && proc->get_cfg().misaligned;

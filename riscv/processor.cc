@@ -35,6 +35,9 @@ processor_t::processor_t(const char* isa_str, const char* priv_str,
                          simif_t* sim, uint32_t id, bool halt_on_reset,
                          FILE* log_file, std::ostream& sout_)
 : debug(false), halt_request(HR_NONE), isa(isa_str, priv_str), cfg(cfg),
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  ibex(cfg->ibex),
+#endif
   sim(sim), id(id), xlen(isa.get_max_xlen()),
   histogram_enabled(false), log_commits_enabled(false),
   log_file(log_file), sout_(sout_.rdbuf()), halt_on_reset(halt_on_reset),
@@ -85,6 +88,10 @@ processor_t::processor_t(const char* isa_str, const char* priv_str,
 
 processor_t::~processor_t()
 {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (legacy_ibex)
+    sim->ibex_harts.erase(id);
+#endif
   if (histogram_enabled)
   {
     std::vector<std::pair<reg_t, uint64_t>> ordered_histo(pc_histogram.begin(), pc_histogram.end());

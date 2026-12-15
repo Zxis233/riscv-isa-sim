@@ -7,6 +7,8 @@
 # error spike requires a two''s-complement c++ implementation
 #endif
 
+// Keep public type layouts identical in the library and DPI clients.
+#include "config.h"
 #include "../softfloat/softfloat_types.h"
 #include <algorithm>
 #include <cstdint>
