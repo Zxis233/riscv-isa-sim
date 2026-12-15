@@ -275,6 +275,9 @@ public:
   const ibex_cfg_t& get_ibex_cfg() const { return ibex.value(); }
   void ibex_set_mcycle(uint64_t value);
   void ibex_set_page_table(ibex_window_t window);
+  void ibex_set_shadow_ram(ibex_window_t window);
+  bool ibex_shadow_csrs() const;
+  bool ibex_pmp_shadow_allowed(reg_t addr, reg_t mode) const;
   void ibex_retire(reg_t pc, insn_t insn);
   void set_ibex_flags(bool secure, bool icache);
   void set_debug_module_range(reg_t start, reg_t end);
@@ -426,6 +429,7 @@ private:
   std::optional<ibex_mstack_t> ibex_mstack;
   void ibex_reset();
   void ibex_configure_counters();
+  void ibex_configure_shadow_pmp();
   void ibex_take_pending_interrupt();
   void ibex_record_trap(trap_t& t, reg_t epc);
 #endif

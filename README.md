@@ -154,8 +154,8 @@ map. No interrupt pins are driven unless injected by a simulator client.
 The target program must configure PMP before entering a lower privilege
 mode when regions are present. Use `--log-commits` to emit a text trace.
 
-Add `_zicfilp` to the ISA to model landing pads. On the legacy DPI path
-CFI configurations select MSU even if an older client supplies MU. This
+Add `_zicfilp` to the ISA to model landing pads. The legacy DPI constructor
+selects MSU even if an older feat/mmu client supplies MU. This
 allows independent M, S and U enable bits. The application still needs
 to configure the relevant CSRs. The Ibex execution path checks the fetched
 instruction once and preserves saved ELP across recoverable NMIs.
@@ -188,10 +188,46 @@ its reads separately against the PTE image, permission and RAM window.
 An adapter which only implements the original Bare API must be updated
 before enabling translation. The stock DPI test exercises Bare mode.
 
-For split stores both translations and PMP checks precede the first
-write. Once issued, a real bus failure on the second beat can leave the
-first beat visible. `ci-tests/ibex-system` includes the two Sv32 system
+On cores with an MMU, split stores check both translations and PMP before
+the first write. A downstream failure on the second beat can leave the
+first beat visible. Bare-only cores check the two beats in sequence.
+`ci-tests/ibex-system` includes the two Sv32 system
 programs and injects MTIP on WFI after their timer compare is armed.
+
+### Ibex shadow stack subset
+
+An Ibex model with Zicfiss defaults to the `IBEX_SV32_SHSTK` behavior.
+The ISA string used with the RV32 GNU toolchain works directly in this
+mode. For example, run an ELF linked for Spike with
+
+```sh
+spike --ibex-cosim --isa=rv32im_zicsr_zifencei_zicfiss_zicfilp --priv=msu program.elf
+```
+
+Only this model implies Zimop for Zicfiss and permits Zca with Zcmop
+absent. The regular Spike ISA parser still checks the standard dependencies.
+Use `isa_parser_t(isa, "MSU", true)` when constructing a parser explicitly
+for this subset. Enable compressed shadow operations by including Zcmop.
+Set `cfg.ibex->zcmop = false` to force the corresponding encodings illegal
+when the software ISA contains Zcmop but the RTL build omits it.
+
+The subset exposes X in misa, clears A, and rejects all atomic opcodes.
+SSPUSH needs A and D in a shadow PTE. SSPOPCHK only needs A. Failures of
+either operation use store-class memory traps. A return address mismatch
+instead produces cause 18 with tval 3 and preserves SSP. Set
+`cfg.ibex->shadow_ram` or call `ibex_set_shadow_ram({base, mask})` with
+the idempotent RAM region. The default window covers the 32-bit address
+space, so platform integrations should set it explicitly. The reference
+requires both read and write permission in the winning PMP entry.
+
+For the legacy `IBEX_ZICFI` configuration, supply
+`cfg.ibex->pmp_shadow_stack = true` at construction and include both
+Zicfilp and Zicfiss. This selects Bare with the custom locked PMP region
+at CSR 0x7c2. With zero PMP regions in this configuration the shadow CSRs
+are absent and the shadow instructions use their inactive MOP behavior.
+The test programs in `ci-tests/ibex-system` cover the paged subset, copy on
+write, task switching, compressed forms, illegal atomics and a compiler
+instrumented non-leaf function. The PMP backend is checked by `make check`.
 
 Build Steps on OpenBSD
 ----------------------

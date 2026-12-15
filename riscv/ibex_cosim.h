@@ -10,6 +10,7 @@ inline constexpr char DEFAULT_VARCH[] = "vlen:128,elen:64";
 inline constexpr reg_t PC_INVALID = 1;
 inline constexpr unsigned CSR_CPUCTRLSTS = 0x7c0;
 inline constexpr unsigned CSR_SECURESEED = 0x7c1;
+inline constexpr unsigned CSR_MSHADOWCFG = 0x7c2;
 inline constexpr reg_t IBEX_IRQ_MASK = 0x7fff0888;
 inline constexpr reg_t IBEX_NMI = 0x8000001f;
 inline constexpr reg_t IBEX_NMI_INTERNAL = 0xffffffe0;
@@ -34,6 +35,11 @@ struct ibex_cfg_t {
   reg_t debug_start = 0;
   reg_t debug_end = 0; // exclusive
   ibex_window_t page_table;
+  ibex_window_t shadow_ram;
+  // With Zicfiss in the ISA, default to IBEX_SV32_SHSTK. The earlier
+  // IBEX_ZICFI core uses locked PMP memory instead of shadow PTEs.
+  bool pmp_shadow_stack = false;
+  bool zcmop = true;
 };
 
 struct ibex_trap_t {

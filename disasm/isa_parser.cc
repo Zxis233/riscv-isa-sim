@@ -49,6 +49,12 @@ static void bad_priv_string(const char* priv)
 }
 
 isa_parser_t::isa_parser_t(const char* str, const char *priv)
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  : isa_parser_t(str, priv, false)
+{}
+
+isa_parser_t::isa_parser_t(const char* str, const char* priv, bool ibex_subset)
+#endif
 {
   isa_string = strtolower(str);
   const char* all_subsets = "mafdqcbpvh";
@@ -536,12 +542,20 @@ isa_parser_t::isa_parser_t(const char* str, const char *priv)
     bad_isa_string(str, "'Zabha' extension requires either the 'A' or the 'Zalrsc' extension");
   }
 
-  // When SSE is 0, Zicfiss behavior is defined by Zicmop
+  // The Ibex toolchain includes Zimop implicitly in its Zicfiss target.
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (ibex_subset && extension_table[EXT_ZICFISS])
+    extension_table[EXT_ZIMOP] = true;
+#endif
+  // When SSE is 0, Zicfiss falls back to Zimop.
   if (extension_table[EXT_ZICFISS] && !extension_table[EXT_ZIMOP]) {
     bad_isa_string(str, "'Zicfiss' extension requires 'Zimop' extension");
   }
 
   if (extension_table[EXT_ZICFISS] && extension_table[EXT_ZCA] &&
+#ifdef RISCV_ENABLE_IBEX_COSIM
+      !ibex_subset &&
+#endif
       !extension_table[EXT_ZCMOP]) {
     bad_isa_string(str, "'Zicfiss' extension requires 'Zcmop' extension when `Zca` is supported");
   }

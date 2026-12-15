@@ -67,6 +67,18 @@ reg_t mmu_t::translate(mem_access_info_t access_info, reg_t len)
 #ifdef RISCV_ENABLE_IBEX_COSIM
   if (proc->is_ibex() && paddr > UINT32_MAX)
     throw_access_exception(virt, addr, access_info.flags.ss_access ? STORE : type);
+  if (proc->is_ibex() && access_info.flags.ss_access) {
+    const auto& cfg = proc->get_ibex_cfg();
+    // A paged shadow operation needs effective read AND write permission
+    // from the same highest-priority match. Never use a debug bypass.
+    bool allowed = !proc->state.debug_mode &&
+        (cfg.pmp_shadow_stack ? proc->ibex_pmp_shadow_allowed(paddr, mode) :
+         cfg.shadow_ram.contains_word(paddr) && pmp_ok(paddr, len, LOAD, mode, false) &&
+         pmp_ok(paddr, len, STORE, mode, false));
+    if (!allowed)
+      throw trap_store_access_fault(virt, addr, 0, 0);
+    return paddr;
+  }
 #endif
   if (!pmp_ok(paddr, len, access_info.flags.ss_access ? STORE : type, mode, access_info.flags.hlvx))
     throw_access_exception(virt, addr, access_info.flags.ss_access ? STORE : type);
@@ -300,7 +312,7 @@ void mmu_t::load_slow_path(reg_t original_addr, reg_t len, uint8_t* bytes, xlate
 
     reg_t boundary = PGSIZE;
 #ifdef RISCV_ENABLE_IBEX_COSIM
-    if (proc && proc->is_ibex() && proc->supports_impl(IMPL_MMU_SV32) && len <= 4)
+    if (proc && proc->is_ibex() && len <= 4)
       boundary = 4; // Check PMP independently on both LSU word accesses.
 #endif
     reg_t len_page0 = std::min(len, boundary - transformed_addr % boundary);
@@ -405,7 +417,12 @@ void mmu_t::store_slow_path(reg_t original_addr, reg_t len, const uint8_t* bytes
     } else
 #endif
     {
-      reg_t len_page0 = std::min(len, PGSIZE - transformed_addr % PGSIZE);
+      reg_t boundary = PGSIZE;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+      if (proc && proc->is_ibex() && len <= 4)
+        boundary = 4; // Bare issues each beat separately, including PMP checks.
+#endif
+      reg_t len_page0 = std::min(len, boundary - transformed_addr % boundary);
       store_slow_path_intrapage(len_page0, bytes, access_info, actually_store);
       if (len_page0 != len) {
         auto tail_access_info = generate_access_info(original_addr + len_page0, STORE, xlate_flags);
@@ -628,6 +645,10 @@ reg_t mmu_t::walk(mem_access_info_t access_info)
   bool ss_access = access_info.flags.ss_access;
 
   if (ss_access) {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    if (proc->is_ibex() && proc->get_ibex_cfg().pmp_shadow_stack)
+      return uint32_t(addr) & ~page_mask;
+#endif
     if (vm.levels == 0)
       throw trap_store_access_fault(virt, addr, 0, 0);
     type = STORE;
@@ -700,7 +721,14 @@ reg_t mmu_t::walk(mem_access_info_t access_info)
                                        !(pte & PTE_W)) {
       break;
     } else {
-      reg_t ad = PTE_A | ((type == STORE) * PTE_D);
+      // Report shadow faults as stores, but a POP only reads the page
+      // in Ibex. A clean copy-on-write page may therefore satisfy a POP.
+      bool dirty = type == STORE;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+      if (proc->is_ibex() && ss_access)
+        dirty = access_info.type == STORE;
+#endif
+      reg_t ad = PTE_A | (dirty ? PTE_D : 0);
 
       if ((pte & ad) != ad) {
         if (hade) {

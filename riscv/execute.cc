@@ -259,6 +259,10 @@ void processor_t::step(size_t n)
 
   while (n > 0) {
     size_t instret = 0;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    // The write to mcountinhibit takes effect on the next instruction.
+    const reg_t old_inhibit = is_ibex() ? state.mcountinhibit->read() : 0;
+#endif
     reg_t pc = state.pc;
     state.prv_changed = false;
     state.v_changed = false;
@@ -404,10 +408,15 @@ void processor_t::step(size_t n)
       in_wfi = true;
     }
 
-    state.minstret->bump((state.mcountinhibit->read() & MCOUNTINHIBIT_IR) ? 0 : instret);
+    reg_t inhibit = state.mcountinhibit->read();
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    if (is_ibex())
+      inhibit = old_inhibit;
+#endif
+    state.minstret->bump((inhibit & MCOUNTINHIBIT_IR) ? 0 : instret);
 
     // Model a hart whose CPI is 1.
-    state.mcycle->bump((state.mcountinhibit->read() & MCOUNTINHIBIT_CY) ? 0 : instret);
+    state.mcycle->bump((inhibit & MCOUNTINHIBIT_CY) ? 0 : instret);
 
     n -= instret;
   }

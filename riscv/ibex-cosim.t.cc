@@ -140,6 +140,15 @@ static void test_counters(ibex_test_sim_t& sim, processor_t& cpu)
   check(s->mcycle->read() == UINT64_C(0x1200000012), "mcycleh CSR write retains lower half");
   cpu.step(1);
   check(s->minstret->read() == 0x12, "minstret CSR write suppresses increment");
+  sim.put(base + 12, 0x3202e073); // csrrsi x0,mcountinhibit,5
+  sim.put(base + 16, 0x3202f073); // csrrci x0,mcountinhibit,5
+  const auto old_cycles = s->mcycle->read();
+  cpu.step(1);
+  check(s->minstret->read() == 0x13 && s->mcycle->read() == old_cycles + 1,
+        "inhibit set takes effect after retirement");
+  cpu.step(1);
+  check(s->minstret->read() == 0x13 && s->mcycle->read() == old_cycles + 1,
+        "inhibit clear takes effect after retirement");
   cpu.reset();
 }
 
@@ -507,6 +516,141 @@ static void test_sv32()
   s->pc = base;
   cpu.step(1);
   check(s->last_inst_pc == base && !s->ibex_trap, "SFENCE.VMA on Bare Ibex");
+  cpu.set_pmp_num(1);
+  cpu.put_csr(CSR_PMPADDR0, base >> 2);
+  cpu.put_csr(CSR_PMPCFG0, PMP_NA4 | PMP_R | PMP_W);
+  expect_fault(CAUSE_LOAD_ACCESS, base + 4, [&] { mmu->load<uint32_t>(base + 3); });
+  expect_fault(CAUSE_STORE_ACCESS, base + 4, [&] { mmu->store<uint32_t>(base + 3, 0x42); });
+  check(sim.memory[base + 3] == 0x42, "Bare allows first beat before second PMP fault");
+}
+
+static void test_shadow_stack()
+{
+  ibex_test_sim_t sim;
+  cfg_t cfg;
+  cfg.ibex.emplace().page_table = {base, 0xfff00000};
+  cfg.ibex->shadow_ram = {base, 0xfff00000};
+  cfg.pmpregions = 0;
+  processor_t cpu("rv32ima_zimop_zicfiss_zicfilp", "MSU", &cfg, &sim, 0, false,
+                  nullptr, std::cerr);
+  auto* s = cpu.get_state();
+  auto* mmu = cpu.get_mmu();
+  constexpr uint32_t va = 0x40000000, table = base + 0x1000;
+  constexpr uint32_t pa = base + 0x2000, top = va + 4;
+  constexpr uint32_t ret = 0x80002468;
+  auto page = [&](uint32_t flags) {
+    sim.put(table, (pa >> 2) | flags);
+    mmu->flush_tlb();
+  };
+  auto enter = [&](uint32_t insn) {
+    sim.put(base + 0x800, insn);
+    cpu.set_privilege(PRV_S, false);
+    s->pc = base + 0x800;
+    cpu.step(1);
+  };
+  check((s->misa->read() & 0x800001) == 0x800000, "non-atomic Ibex MISA");
+  cpu.put_csr(CSR_SSP, top + 3);
+  check(cpu.get_csr(CSR_SSP) == top, "aligned SSP");
+  cpu.put_csr(CSR_SENVCFG, SENVCFG_SSE | SENVCFG_LPE);
+  check(cpu.get_csr(CSR_SENVCFG) == SENVCFG_LPE, "parent SSE gate");
+  cpu.put_csr(CSR_MENVCFG, MENVCFG_SSE);
+  cpu.put_csr(CSR_SENVCFG, SENVCFG_SSE | SENVCFG_LPE);
+  cpu.put_csr(CSR_MENVCFG, 0);
+  cpu.put_csr(CSR_MENVCFG, MENVCFG_SSE);
+  check(cpu.get_csr(CSR_SENVCFG) == SENVCFG_LPE, "SSE re-enable must not revive U latch");
+  s->XPR.write(1, ret);
+  enter(MATCH_SSPUSH_X1);
+  check(s->mcause->read() == CAUSE_STORE_ACCESS && s->mtval->read() == va &&
+        s->ssp->read() == top && !sim.stores, "active push in Bare");
+
+  sim.put(base, 0xcf); // identity-map supervisor code
+  sim.put(base + 0x400, (table >> 2) | 1);
+  cpu.put_csr(CSR_SATP, 0x80000100);
+  page(0xc5);
+  enter(MATCH_SSPUSH_X1);
+  check(!s->ibex_trap && s->ssp->read() == va && sim.stores == 1 &&
+        mmu->load<uint32_t>(va) == ret, "push and ordinary read");
+  expect_fault(CAUSE_STORE_ACCESS, va, [&] { mmu->store<uint32_t>(va, 0); });
+  expect_fault(CAUSE_FETCH_ACCESS, va, [&] { mmu->load_insn(va); });
+  page(0x45);
+  s->XPR.write(1, ret + 4);
+  enter(MATCH_SSPOPCHK_X1);
+  check(s->ibex_trap && s->mcause->read() == 18 && s->mtval->read() == 3 &&
+        s->ssp->read() == va && s->log_mem_read.size() == 1, "failed POP keeps SSP");
+  s->XPR.write(1, ret);
+  enter(MATCH_SSPOPCHK_X1);
+  check(!s->ibex_trap && s->ssp->read() == top, "POP needs A but not D");
+  enter(MATCH_SSPUSH_X1);
+  check(s->mcause->read() == CAUSE_STORE_PAGE_FAULT && s->mtval->read() == va &&
+        s->ssp->read() == top && sim.stores == 1, "PUSH requires D");
+  cpu.set_privilege(PRV_S, false);
+  for (auto flags : {0, 0x05, 0x43, 0x47, 0x49}) {
+    page(flags);
+    auto cause = (flags == 0x47 || flags == 0x49) ? CAUSE_STORE_ACCESS : CAUSE_STORE_PAGE_FAULT;
+    expect_fault(cause, va, [&] { mmu->ss_load<uint32_t>(va); });
+    expect_fault(cause, va, [&] { mmu->ss_store<uint32_t>(va, ret); });
+  }
+  page(0xc5);
+  const auto loads = sim.loads;
+  cpu.ibex_set_shadow_ram({0x200000, 0xfff00000});
+  expect_fault(CAUSE_STORE_ACCESS, va, [&] { mmu->ss_load<uint32_t>(va); });
+  expect_fault(CAUSE_STORE_ACCESS, va, [&] { mmu->ss_store<uint32_t>(va, ret); });
+  cpu.ibex_set_shadow_ram({base, 0xfff00000});
+  cpu.set_pmp_num(2);
+  cpu.put_csr(CSR_PMPADDR0, pa >> 2);
+  cpu.put_csr(CSR_PMPADDR0 + 1, UINT32_MAX);
+  cpu.put_csr(CSR_PMPCFG0, 0x1f11);
+  expect_fault(CAUSE_STORE_ACCESS, va, [&] { mmu->ss_load<uint32_t>(va); });
+  cpu.put_csr(CSR_PMPCFG0, 0x1f13);
+  for (uint32_t op : {MATCH_SSAMOSWAP_W, MATCH_SSAMOSWAP_W | 0x06000000,
+                      MATCH_LR_W, MATCH_SC_W, MATCH_AMOADD_W}) {
+    enter(op);
+    check(s->ibex_trap && s->mcause->read() == CAUSE_ILLEGAL_INSTRUCTION &&
+          s->mtval->read() == op && s->ssp->read() == top, "illegal atomic instruction");
+  }
+  check(sim.stores == 1 && sim.loads == loads, "denied accesses have no bus effects");
+}
+
+static void test_pmp_shadow_stack()
+{
+  ibex_test_sim_t sim;
+  cfg_t cfg;
+  cfg.ibex.emplace().pmp_shadow_stack = true;
+  cfg.pmpregions = 2;
+  processor_t cpu("rv32im_zimop_zicfiss_zicfilp", "MSU", &cfg, &sim, 0, false,
+                  nullptr, std::cerr);
+  auto* mmu = cpu.get_mmu();
+  cpu.put_csr(CSR_SATP, 0x80000100);
+  check(!cpu.get_csr(CSR_SATP), "legacy shadow backend requires Bare");
+  cpu.put_csr(CSR_PMPADDR0, base >> 2);
+  cpu.put_csr(CSR_PMPADDR0 + 1, UINT32_MAX);
+  cpu.put_csr(CSR_PMPCFG0, 0x1f91);
+  cpu.put_csr(CSR_MENVCFG, MENVCFG_SSE);
+  cpu.put_csr(CSR_SENVCFG, SENVCFG_SSE);
+  cpu.set_privilege(PRV_U, false);
+  expect_fault(CAUSE_STORE_ACCESS, base, [&] { mmu->ss_store<uint32_t>(base, 1); });
+  cpu.put_csr(CSR_MSHADOWCFG, 0x13);
+  expect_fault(CAUSE_STORE_ACCESS, base, [&] { mmu->ss_store<uint32_t>(base, 1); });
+  cpu.put_csr(CSR_MSHADOWCFG, 0x80000003);
+  cpu.put_csr(CSR_MSHADOWCFG, 0);
+  check(cpu.get_csr(CSR_MSHADOWCFG) == 0x80000003, "mshadowcfg lock");
+  mmu->ss_store<uint32_t>(base, 42);
+  check(mmu->ss_load<uint32_t>(base) == 42 && mmu->load<uint32_t>(base) == 42,
+        "locked read-only shadow region");
+  expect_fault(CAUSE_STORE_ACCESS, base, [&] { mmu->store<uint32_t>(base, 0); });
+  cpu.set_privilege(PRV_S, false);
+  expect_fault(CAUSE_STORE_ACCESS, base, [&] { mmu->ss_load<uint32_t>(base); });
+  cpu.reset();
+  check(!cpu.get_csr(CSR_MSHADOWCFG), "reset clears mshadowcfg");
+  cpu.set_pmp_num(0);
+  cpu.put_csr(CSR_MENVCFG, MENVCFG_SSE);
+  check(!(cpu.get_csr(CSR_MENVCFG) & MENVCFG_SSE) &&
+        !cpu.get_state()->csrmap.count(CSR_MSHADOWCFG) &&
+        !(cpu.get_csr(CSR_MISA) & 0x800000), "legacy backend without PMP");
+  cpu.set_pmp_num(1);
+  check(!cpu.get_csr(CSR_MSHADOWCFG), "legacy PMP region count change");
+  cpu.set_privilege(PRV_S, false);
+  expect_fault(CAUSE_STORE_ACCESS, base, [&] { mmu->ss_load<uint32_t>(base); });
 }
 
 int main()
@@ -523,6 +667,7 @@ int main()
     cpu.set_ic_scr_key_valid(true);
     check(sim.get_harts().at(0) == &cpu && sim.nprocs() == 1, "hart registration");
     check(cpu.is_ibex() && cpu.get_ic_scr_key_valid(), "Ibex configuration");
+    check(cpu.get_csr(CSR_MISA) == 0x40141100, "feat/mmu implements M, S and U");
     check(cpu.get_mmu()->is_misaligned_enabled(), "unaligned LSU support");
     check(cpu.get_mmu()->pmp_ok(0x1000, 4, LOAD, PRV_M), "PMP query");
     test_retirement(sim, cpu);
@@ -535,6 +680,14 @@ int main()
   test_landing_pads(sim);
   test_lpe_matrix(sim);
   test_sv32();
+  test_shadow_stack();
+  test_pmp_shadow_stack();
+  {
+    cfg_t opts;
+    opts.ibex.emplace();
+    processor_t cpu("rv32imc_zba_zbb_zbs", "MSU", &opts, &sim, 0, false, nullptr, std::cerr);
+    check(cpu.get_csr(CSR_MISA) == 0x40941104, "RV32B options expose X rather than B");
+  }
   cfg_t cfg;
   processor_t regular("rv32im", "MU", &cfg, &sim, 0, false, stderr, std::cerr);
   check(!regular.is_ibex() && !regular.get_mmu()->is_misaligned_enabled(),

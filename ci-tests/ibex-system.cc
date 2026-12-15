@@ -68,7 +68,7 @@ private:
 int main(int argc, char** argv)
 {
   if (argc != 6) {
-    std::cerr << "usage: ibex-system image.bin isa expected-output pmp-regions bare|sv32\n";
+    std::cerr << "usage: ibex-system image.bin isa expected-output pmp-regions bare|sv32|no-zcmop\n";
     return 1;
   }
   simple_system_t sim;
@@ -83,6 +83,8 @@ int main(int argc, char** argv)
   cfg.ibex->secure = true;
   cfg.ibex->icache = true;
   cfg.ibex->page_table = {sim.base, 0xfff00000};
+  cfg.ibex->shadow_ram = {sim.base, 0xfff00000};
+  cfg.ibex->zcmop = std::string(argv[5]) != "no-zcmop";
   cfg.pmpregions = std::stoul(argv[4]);
   cfg.misaligned = true;
   const bool trace = std::getenv("IBEX_TRACE") != nullptr;
@@ -106,7 +108,7 @@ int main(int argc, char** argv)
   }
   std::cout << argv[1] << " (" << steps << " steps, " << traps << " traps) " << sim.output;
   if (!sim.done || sim.output != std::string(argv[3]) + "\n" ||
-      ((std::string(argv[5]) == "sv32") != (sim.walks != 0))) {
+      ((std::string(argv[5]) != "bare") != (sim.walks != 0))) {
     std::cerr << "Unexpected result at PC 0x" << std::hex << s->pc << '\n';
     return 1;
   }

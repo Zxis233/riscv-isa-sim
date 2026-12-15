@@ -22,7 +22,11 @@ std::string make_dts(size_t insns_per_rtc_tick, size_t cpu_hz,
   const char* bootargs = cfg->bootargs;
   reg_t pmpregions = cfg->pmpregions;
   reg_t pmpgranularity = cfg->pmpgranularity;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  isa_parser_t isa(cfg->isa, cfg->priv, cfg->ibex.has_value());
+#else
   isa_parser_t isa(cfg->isa, cfg->priv);
+#endif
 
   std::stringstream s;
   s << std::dec <<

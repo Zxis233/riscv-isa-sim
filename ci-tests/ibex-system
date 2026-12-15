@@ -15,6 +15,7 @@ import os
 import sys
 from pathlib import Path
 from run import build_elf
+from shstk_check import build_shstk
 
 gcc = os.environ["RISCV_GCC"]
 for name in ("bare", "lp", "lp-c", "sv32", "sv32-c"):
@@ -22,6 +23,12 @@ for name in ("bare", "lp", "lp-c", "sv32", "sv32-c"):
     out.mkdir()
     build_elf(gcc, out, "bare" if name == "bare" else "cached",
               name.endswith("-c"), not name.startswith("sv32"))
+for name in ("ss", "ss-no-pmp", "ss-c", "ss-zc", "ss-full", "ss-illegal", "ss-zc-illegal"):
+    out = Path(sys.argv[1]) / name
+    out.mkdir()
+    zcmop = name.startswith("ss-zc")
+    build_shstk(gcc, out, zcmop or name == "ss-c", zcmop, name == "ss-no-pmp",
+                zcmop or name == "ss-full", name.endswith("-illegal"))
 PY
 cd "$work"
 run_image() {
@@ -33,3 +40,12 @@ run_image lp rv32im_zicfilp "SV32 ZICFILP PASS" 8 sv32
 run_image lp-c rv32imc_zicfilp "SV32 ZICFILP PASS" 8 sv32
 run_image sv32 rv32im "AB SV32 PASS" 8 sv32
 run_image sv32-c rv32imc "AB SV32 PASS" 8 sv32
+ss=rv32im_zimop_zicfiss
+ssc=rv32imc_zimop_zcmop_zicfiss
+run_image ss "$ss" "SV32 SHSTK PASS" 8 sv32
+run_image ss-no-pmp "$ss" "SV32 SHSTK PASS" 0 sv32
+run_image ss-c rv32imc_zimop_zicfiss "SV32 SHSTK PASS" 8 no-zcmop
+run_image ss-zc "${ssc}_zicfilp" "SV32 SHSTK PASS" 8 sv32
+run_image ss-full "${ss}_zicfilp" "SV32 SHSTK PASS" 8 sv32
+run_image ss-illegal "$ss" "SHSTK ILLEGAL PASS" 8 sv32
+run_image ss-zc-illegal "${ssc}_zicfilp" "SHSTK ILLEGAL PASS" 8 sv32

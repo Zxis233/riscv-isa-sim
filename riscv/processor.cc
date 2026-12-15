@@ -34,9 +34,11 @@ processor_t::processor_t(const char* isa_str, const char* priv_str,
                          const cfg_t *cfg,
                          simif_t* sim, uint32_t id, bool halt_on_reset,
                          FILE* log_file, std::ostream& sout_)
-: debug(false), halt_request(HR_NONE), isa(isa_str, priv_str), cfg(cfg),
+: debug(false), halt_request(HR_NONE),
 #ifdef RISCV_ENABLE_IBEX_COSIM
-  ibex(cfg->ibex),
+  isa(isa_str, priv_str, cfg->ibex.has_value()), cfg(cfg), ibex(cfg->ibex),
+#else
+  isa(isa_str, priv_str), cfg(cfg),
 #endif
   sim(sim), id(id), xlen(isa.get_max_xlen()),
   histogram_enabled(false), log_commits_enabled(false),
@@ -49,10 +51,19 @@ processor_t::processor_t(const char* isa_str, const char* priv_str,
   TM.proc = this;
 #ifdef RISCV_ENABLE_IBEX_COSIM
   if (is_ibex()) {
-    if (xlen != 32 || ibex->mhpm_count > N_HPMCOUNTERS ||
+    if (xlen != 32 || cfg->pmpregions > 16 || cfg->endianness != endianness_little ||
+        ibex->mhpm_count > N_HPMCOUNTERS ||
         ibex->mhpm_width < 1 || ibex->mhpm_width > 64 ||
         ibex->debug_start > ibex->debug_end)
       throw std::invalid_argument("Invalid Ibex processor configuration");
+    if (ibex->pmp_shadow_stack && !isa.extension_enabled(EXT_ZICFISS))
+      throw std::invalid_argument("PMP shadow stacks require Zicfiss");
+    // The Ibex subset never implements atomic instructions, including
+    // SSAMOSWAP. Suppress the subextensions implied by a generic ISA.
+    extension_enable_table.reset(EXT_ZAAMO);
+    extension_enable_table.reset(EXT_ZALRSC);
+    if (!ibex->zcmop)
+      extension_enable_table.reset(EXT_ZCMOP);
     // RVFI always needs a write log, regardless of trace output.
     log_commits_enabled = true;
   }
@@ -228,12 +239,22 @@ extension_t* processor_t::get_extension(const char* name)
 
 void processor_t::set_pmp_num(reg_t n)
 {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (is_ibex() && n > 16)
+    throw std::invalid_argument("Ibex supports at most 16 PMP regions");
+#endif
   // check the number of pmp is in a reasonable range
   if (n > state.max_pmp) {
     fprintf(stderr, "error: number of PMP regions requested (%" PRIu64 ") exceeds maximum (%d)\n", n, state.max_pmp);
     abort();
   }
   n_pmp = n;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (is_ibex() && ibex->pmp_shadow_stack && state.menvcfg) {
+    // The legacy DPI constructor sets the actual region count after reset.
+    ibex_configure_shadow_pmp();
+  }
+#endif
 }
 
 void processor_t::set_pmp_granularity(reg_t gran)
@@ -254,6 +275,8 @@ void processor_t::set_mmu_capability(int cap)
   if (is_ibex()) {
     if (cap != IMPL_MMU_SBARE && cap != IMPL_MMU_SV32)
       throw std::invalid_argument("Ibex only implements Bare and Sv32");
+    if (ibex->pmp_shadow_stack)
+      cap = IMPL_MMU_SBARE;
     if (cap == IMPL_MMU_SBARE && state.satp)
       state.satp->write(0);
     mmu->flush_tlb();
@@ -717,6 +740,14 @@ reg_t illegal_instruction(processor_t UNUSED *p, insn_t insn, reg_t UNUSED pc)
 
 insn_func_t processor_t::decode_insn(insn_t insn)
 {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (is_ibex()) {
+    if ((insn.bits() & 0x7f) == 0x2f)
+      return ::illegal_instruction;
+    if ((insn.bits() & MASK_C_MOP_N) == MATCH_C_MOP_N && !extension_enabled(EXT_ZCMOP))
+      return ::illegal_instruction;
+  }
+#endif
   // look up opcode in hash table
   size_t idx = insn.bits() % OPCODE_CACHE_SIZE;
   auto [hit, desc] = opcode_cache[idx].lookup(insn.bits());

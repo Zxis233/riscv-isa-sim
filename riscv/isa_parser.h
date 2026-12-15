@@ -123,6 +123,10 @@ typedef enum {
 class isa_parser_t {
 public:
   isa_parser_t(const char* str, const char *priv);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  // The non-atomic Ibex subset can omit compressed MOPs with Zca.
+  isa_parser_t(const char* str, const char* priv, bool ibex_subset);
+#endif
   ~isa_parser_t() {};
   unsigned get_max_xlen() const { return max_xlen; }
   reg_t get_max_isa() const { return max_isa; }

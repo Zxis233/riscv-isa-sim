@@ -340,6 +340,9 @@ typedef std::shared_ptr<sstatus_csr_t> sstatus_csr_t_p;
 class misa_csr_t final: public basic_csr_t {
  public:
   misa_csr_t(processor_t* const proc, const reg_t addr, const reg_t max_isa);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  reg_t read() const noexcept override;
+#endif
 
   bool extension_enabled(unsigned char ext) const noexcept {
     assert(ext >= 'A' && ext <= 'Z');

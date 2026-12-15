@@ -17,6 +17,16 @@ public:
            (config.icache && proc->get_ic_scr_key_valid() ? 0x100 : 0);
   }
 };
+
+class ibex_mshadowcfg_t final : public basic_csr_t {
+public:
+  explicit ibex_mshadowcfg_t(processor_t* cpu)
+    : basic_csr_t(cpu, CSR_MSHADOWCFG, 0) {}
+
+  bool unlogged_write(reg_t value) noexcept override {
+    return !(read() & 0x80000000) && basic_csr_t::unlogged_write(value & 0x800000f7);
+  }
+};
 }
 
 const cfg_t& simif_t::prepare_ibex(const isa_parser_t& isa, uint32_t id)
@@ -28,12 +38,9 @@ const cfg_t& simif_t::prepare_ibex(const isa_parser_t& isa, uint32_t id)
 
   ibex_isa = isa.get_isa_string();
   ibex_cfg.isa = ibex_isa.c_str();
-  // feat/mmu has S-mode even in a Bare build. Old DPI clients construct
-  // the parser with "MU" and supply only the ISA string for CFI cores.
-  const bool supervisor = isa.extension_enabled('S') ||
-                          isa.extension_enabled(EXT_ZICFILP) ||
-                          isa.extension_enabled(EXT_ZICFISS);
-  ibex_cfg.priv = supervisor ? "MSU" : isa.extension_enabled('U') ? "MU" : "M";
+  // feat/mmu has S-mode even in a Bare build. Its original DPI client
+  // still passes "MU", which would hide satp and the supervisor CSRs.
+  ibex_cfg.priv = "MSU";
   ibex_cfg.hartids = {id};
   ibex_cfg.misaligned = true;
   ibex_cfg.trigger_count = 1;
@@ -107,6 +114,50 @@ void processor_t::ibex_set_page_table(ibex_window_t window)
   get_mmu()->flush_tlb();
 }
 
+void processor_t::ibex_set_shadow_ram(ibex_window_t window)
+{
+  ibex.value().shadow_ram = window;
+  get_mmu()->flush_tlb();
+}
+
+bool processor_t::ibex_shadow_csrs() const
+{
+  return is_ibex() && extension_enabled(EXT_ZICFISS) &&
+         (!ibex->pmp_shadow_stack || n_pmp != 0);
+}
+
+bool processor_t::ibex_pmp_shadow_allowed(reg_t addr, reg_t mode) const
+{
+  if (!ibex_shadow_csrs() || !ibex->pmp_shadow_stack ||
+      state.debug_mode || state.mseccfg->get_mml() || state.mseccfg->get_rlb())
+    return false;
+  const auto control = state.csrmap.at(CSR_MSHADOWCFG)->read();
+  const unsigned enable = mode == PRV_U ? 2 : mode == PRV_S ? 4 : 0;
+  if (!(control & 1) || !(control & enable))
+    return false;
+  for (unsigned i = 0; i < n_pmp; ++i) {
+    if (state.pmpaddr[i]->match4(addr)) {
+      const auto byte = state.csrmap.at(CSR_PMPCFG0 + i / 4)->read() >> (8 * (i % 4));
+      return ((control >> 4) & 15) == i &&
+             (byte & (PMP_L | PMP_R | PMP_W | PMP_X)) == (PMP_L | PMP_R);
+    }
+  }
+  return false;
+}
+
+void processor_t::ibex_configure_shadow_pmp()
+{
+  if (!ibex->pmp_shadow_stack) return;
+  if (ibex_shadow_csrs()) {
+    if (!state.csrmap.count(CSR_MSHADOWCFG))
+      state.add_csr(CSR_MSHADOWCFG, std::make_shared<ibex_mshadowcfg_t>(this));
+  } else {
+    state.csrmap.erase(CSR_MSHADOWCFG);
+    state.menvcfg->write(state.menvcfg->read() & ~reg_t(MENVCFG_SSE));
+    state.ssp->write(0);
+  }
+}
+
 void processor_t::ibex_reset()
 {
   state.last_inst_pc = PC_INVALID;
@@ -118,6 +169,8 @@ void processor_t::ibex_reset()
   state.add_csr(CSR_CPUCTRLSTS, std::make_shared<ibex_cpuctrl_t>(this));
   state.add_csr(CSR_SECURESEED, std::make_shared<const_csr_t>(this, CSR_SECURESEED, 0));
   state.add_csr(CSR_MARCHID, std::make_shared<const_csr_t>(this, CSR_MARCHID, 22));
+  state.csrmap.erase(CSR_MSHADOWCFG);
+  ibex_configure_shadow_pmp();
   state.mstatus->write(MSTATUS_MPIE | MSTATUS_SPIE);
   state.dcsr->prv = PRV_M;
   state.mtvec->write(1);

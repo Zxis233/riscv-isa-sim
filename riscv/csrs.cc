@@ -732,6 +732,20 @@ misa_csr_t::misa_csr_t(processor_t* const proc, const reg_t addr, const reg_t ma
              ) {
 }
 
+#ifdef RISCV_ENABLE_IBEX_COSIM
+reg_t misa_csr_t::read() const noexcept {
+  const reg_t value = basic_csr_t::read();
+  if (!proc->is_ibex()) return value;
+  const bool bitmanip = proc->extension_enabled(EXT_ZBA) || proc->extension_enabled(EXT_ZBB) ||
+                        proc->extension_enabled(EXT_ZBS) || proc->extension_enabled(EXT_ZBC);
+  constexpr reg_t standard = (1u << 30) | (1u << ('I' - 'A')) | (1u << ('E' - 'A')) |
+      (1u << ('M' - 'A')) | (1u << ('S' - 'A')) | (1u << ('U' - 'A'));
+  return (value & standard) |
+         (proc->extension_enabled(EXT_ZCA) ? 1u << ('C' - 'A') : 0) |
+         (bitmanip || proc->ibex_shadow_csrs() ? 1u << ('X' - 'A') : 0);
+}
+#endif
+
 reg_t misa_csr_t::dependency(const reg_t val, const char feature, const char depends_on) const noexcept {
   return (val & (1L << (depends_on - 'A'))) ? val : (val & ~(1L << (feature - 'A')));
 }
@@ -1094,8 +1108,15 @@ bool envcfg_csr_t::unlogged_write(const reg_t val) noexcept {
   const reg_t cbie_reserved = 2; // Reserved value of xenvcfg.CBIE
   reg_t adjusted_val = get_field(val, MENVCFG_CBIE) != cbie_reserved ? val : set_field(val, MENVCFG_CBIE, 0);
 #ifdef RISCV_ENABLE_IBEX_COSIM
-  if (proc->is_ibex() && address == CSR_MENVCFG)
+  if (proc->is_ibex() && address == CSR_MENVCFG) {
     adjusted_val &= ~reg_t(MENVCFG_ADUE); // Svade, the walker never writes a PTE.
+    if (!proc->ibex_shadow_csrs())
+      adjusted_val &= ~reg_t(MENVCFG_SSE);
+    // Ibex clears the child latch when its parent goes low. Masking
+    // reads alone would resurrect a previous U-mode enable on re-entry.
+    if ((read() & MENVCFG_SSE) && !(adjusted_val & MENVCFG_SSE))
+      state->senvcfg->write(state->senvcfg->read() & ~reg_t(SENVCFG_SSE));
+  }
 #endif
 
   const reg_t pmm_reserved = 1; // Reserved value of xseccfg.PMM
@@ -2072,6 +2093,10 @@ ssp_csr_t::ssp_csr_t(processor_t* const proc, const reg_t addr, const reg_t mask
 
 void ssp_csr_t::verify_permissions(insn_t insn, bool write) const {
   masked_csr_t::verify_permissions(insn, write);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex() && !proc->ibex_shadow_csrs())
+    throw trap_illegal_instruction(insn.bits());
+#endif
   DECLARE_XENVCFG_VARS(SSE);
   require_envcfg(SSE);
 }
