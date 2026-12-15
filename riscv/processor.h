@@ -274,6 +274,7 @@ public:
   bool ibex_backdoor() const { return legacy_ibex && !ibex_stepping; }
   const ibex_cfg_t& get_ibex_cfg() const { return ibex.value(); }
   void ibex_set_mcycle(uint64_t value);
+  void ibex_set_page_table(ibex_window_t window);
   void ibex_retire(reg_t pc, insn_t insn);
   void set_ibex_flags(bool secure, bool icache);
   void set_debug_module_range(reg_t start, reg_t end);

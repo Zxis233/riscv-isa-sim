@@ -92,6 +92,14 @@ processor_t::processor_t(const char* isa_str, const char* priv_str,
 
   set_impl(IMPL_MMU_ASID, true);
   set_impl(IMPL_MMU_VMID, true);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (is_ibex()) {
+    set_impl(IMPL_MMU_ASID, false);
+    set_impl(IMPL_MMU_VMID, false);
+    if (!isa.extension_enabled('S'))
+      set_mmu_capability(IMPL_MMU_SBARE);
+  }
+#endif
 
   reset();
 }
@@ -242,6 +250,15 @@ void processor_t::set_pmp_granularity(reg_t gran)
 
 void processor_t::set_mmu_capability(int cap)
 {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (is_ibex()) {
+    if (cap != IMPL_MMU_SBARE && cap != IMPL_MMU_SV32)
+      throw std::invalid_argument("Ibex only implements Bare and Sv32");
+    if (cap == IMPL_MMU_SBARE && state.satp)
+      state.satp->write(0);
+    mmu->flush_tlb();
+  }
+#endif
   switch (cap) {
     case IMPL_MMU_SV32:
       set_impl(IMPL_MMU_SV32, true);

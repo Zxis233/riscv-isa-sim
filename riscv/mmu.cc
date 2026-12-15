@@ -64,6 +64,10 @@ reg_t mmu_t::translate(mem_access_info_t access_info, reg_t len)
   reg_t mode = (reg_t) access_info.effective_priv;
 
   reg_t paddr = walk(access_info) | (addr & (PGSIZE-1));
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex() && paddr > UINT32_MAX)
+    throw_access_exception(virt, addr, access_info.flags.ss_access ? STORE : type);
+#endif
   if (!pmp_ok(paddr, len, access_info.flags.ss_access ? STORE : type, mode, access_info.flags.hlvx))
     throw_access_exception(virt, addr, access_info.flags.ss_access ? STORE : type);
   return paddr;
@@ -75,6 +79,12 @@ inline mmu_t::insn_parcel_t mmu_t::perform_intrapage_fetch(reg_t vaddr, uintptr_
 
   if (host_addr)
     memcpy(&res, (char*)host_addr, sizeof(res));
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  else if (proc && proc->is_ibex()) {
+    if (!sim->ibex_fetch(uint32_t(vaddr), paddr, sizeof(res), (uint8_t*)&res))
+      throw trap_instruction_access_fault(proc->state.v, uint32_t(vaddr), 0, 0);
+  }
+#endif
   else if (!mmio_fetch(paddr, sizeof(res), (uint8_t*)&res))
     throw trap_instruction_access_fault(proc->state.v, vaddr, 0, 0);
 
@@ -288,7 +298,12 @@ void mmu_t::load_slow_path(reg_t original_addr, reg_t len, uint8_t* bytes, xlate
     if (access_info.flags.lr)
       throw trap_load_access_fault(gva, transformed_addr, 0, 0);
 
-    reg_t len_page0 = std::min(len, PGSIZE - transformed_addr % PGSIZE);
+    reg_t boundary = PGSIZE;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    if (proc && proc->is_ibex() && proc->supports_impl(IMPL_MMU_SV32) && len <= 4)
+      boundary = 4; // Check PMP independently on both LSU word accesses.
+#endif
+    reg_t len_page0 = std::min(len, boundary - transformed_addr % boundary);
     load_slow_path_intrapage(len_page0, bytes, access_info);
     if (len_page0 != len) {
       auto tail_access_info = generate_access_info(original_addr + len_page0, LOAD, xlate_flags);
@@ -372,11 +387,30 @@ void mmu_t::store_slow_path(reg_t original_addr, reg_t len, const uint8_t* bytes
     if (require_alignment)
       throw trap_store_access_fault(gva, transformed_addr, 0, 0);
 
-    reg_t len_page0 = std::min(len, PGSIZE - transformed_addr % PGSIZE);
-    store_slow_path_intrapage(len_page0, bytes, access_info, actually_store);
-    if (len_page0 != len) {
-      auto tail_access_info = generate_access_info(original_addr + len_page0, STORE, xlate_flags);
-      store_slow_path_intrapage(len - len_page0, bytes + len_page0, tail_access_info, actually_store);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    if (proc && proc->is_ibex() && proc->supports_impl(IMPL_MMU_SV32) &&
+        len <= 4 && (transformed_addr & 3) + len > 4) {
+      // Ibex validates both beats before issuing either write. A later
+      // downstream bus error can still leave a completed first beat.
+      const reg_t first = 4 - (transformed_addr & 3);
+      const auto tail = generate_access_info(uint32_t(original_addr + first), STORE, xlate_flags);
+      const auto pa0 = translate(access_info, first);
+      const auto pa1 = translate(tail, len - first);
+      if (actually_store) {
+        perform_intrapage_store(original_addr, (uintptr_t)sim->addr_to_mem(pa0),
+                                 pa0, first, bytes, xlate_flags);
+        perform_intrapage_store(tail.vaddr, (uintptr_t)sim->addr_to_mem(pa1),
+                                 pa1, len - first, bytes + first, xlate_flags);
+      }
+    } else
+#endif
+    {
+      reg_t len_page0 = std::min(len, PGSIZE - transformed_addr % PGSIZE);
+      store_slow_path_intrapage(len_page0, bytes, access_info, actually_store);
+      if (len_page0 != len) {
+        auto tail_access_info = generate_access_info(original_addr + len_page0, STORE, xlate_flags);
+        store_slow_path_intrapage(len - len_page0, bytes + len_page0, tail_access_info, actually_store);
+      }
     }
   } else {
     store_slow_path_intrapage(len, bytes, access_info, actually_store);
@@ -739,6 +773,10 @@ mem_access_info_t mmu_t::generate_access_info(reg_t addr, access_type type, xlat
   bool virt = proc->state.v;
   reg_t mode = proc->state.prv;
   reg_t transformed_addr = addr;
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex())
+    transformed_addr = uint32_t(addr);
+#endif
   if (type != FETCH) {
     if (in_mprv()) {
       mode = get_field(proc->state.mstatus->read(), MSTATUS_MPP);

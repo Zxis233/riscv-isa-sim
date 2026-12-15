@@ -27,6 +27,16 @@ public:
   virtual void proc_reset(unsigned id) = 0;
 
 #ifdef RISCV_ENABLE_IBEX_COSIM
+  // A translated instruction fetch and a page table read are not LSU
+  // transactions. In particular, RTL and Spike may take different TLB
+  // misses. A bus scoreboard must handle them independently of mmio_load.
+  virtual bool ibex_fetch(reg_t /*vaddr*/, reg_t paddr, size_t len, uint8_t* bytes) {
+    return mmio_fetch(paddr, len, bytes);
+  }
+  virtual bool ibex_pte_load(reg_t paddr, size_t len, uint8_t* bytes) {
+    return mmio_load(paddr, len, bytes);
+  }
+
   // The original single-hart DPI adapter predates these two methods.
   // Keep its configuration and hart lookup local to this simulation.
   virtual const cfg_t &get_cfg() const { return ibex_cfg; }

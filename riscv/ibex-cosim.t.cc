@@ -10,11 +10,29 @@ public:
   char* addr_to_mem(reg_t) override { return nullptr; }
   std::map<reg_t, uint8_t> memory;
   unsigned parcels = 0;
+  unsigned walks = 0, loads = 0, stores = 0;
+  reg_t last_fetch_va = 0, last_fetch_pa = 0;
+  reg_t write_error = UINT64_MAX;
+  bool ibex_fetch(reg_t va, reg_t pa, size_t len, uint8_t* bytes) override {
+    last_fetch_va = va;
+    last_fetch_pa = pa;
+    return mmio_fetch(pa, len, bytes);
+  }
   bool mmio_fetch(reg_t addr, size_t len, uint8_t* bytes) override {
     ++parcels;
-    return mmio_load(addr, len, bytes);
+    return read(addr, len, bytes);
+  }
+  bool ibex_pte_load(reg_t addr, size_t len, uint8_t* bytes) override {
+    ++walks;
+    if (len != 4 || (addr & 3))
+      throw std::runtime_error("bad PTW transfer");
+    return read(addr, len, bytes);
   }
   bool mmio_load(reg_t addr, size_t len, uint8_t* bytes) override {
+    ++loads;
+    return read(addr, len, bytes);
+  }
+  bool read(reg_t addr, size_t len, uint8_t* bytes) {
     for (size_t i = 0; i < len; ++i) {
       auto byte = memory.find(addr + i);
       if (byte == memory.end()) return false;
@@ -23,6 +41,8 @@ public:
     return true;
   }
   bool mmio_store(reg_t addr, size_t len, const uint8_t* bytes) override {
+    ++stores;
+    if (addr == write_error) return false;
     for (size_t i = 0; i < len; ++i)
       memory[addr + i] = bytes[i];
     return true;
@@ -377,6 +397,118 @@ static void test_lpe_matrix(ibex_test_sim_t& sim)
   }
 }
 
+template<typename Operation>
+static void expect_fault(unsigned cause, uint32_t va, Operation access)
+{
+  try {
+    access();
+  } catch (trap_t& t) {
+    check(t.cause() == cause && t.get_tval() == va, "wrong trap cause or address");
+    return;
+  }
+  throw std::runtime_error("expected a memory fault");
+}
+
+static void test_sv32()
+{
+  ibex_test_sim_t sim;
+  cfg_t cfg;
+  cfg.ibex.emplace().page_table = {base, 0xfff00000u};
+  cfg.pmpregions = 0;
+  processor_t cpu("rv32im_svadu", "MSU", &cfg, &sim, 0, false, nullptr, std::cerr);
+  auto* mmu = cpu.get_mmu();
+  auto* s = cpu.get_state();
+  constexpr uint32_t va = 0x40000000, pa = base + 0x8000, table = base + 0x1000;
+  constexpr uint32_t root_pte = base + 0x400;
+  cpu.put_csr(CSR_SATP, 0x007fffff);
+  check(!cpu.get_csr(CSR_SATP), "Bare clears SATP");
+  cpu.put_csr(CSR_SATP, 0xffc00100);
+  check(cpu.get_csr(CSR_SATP) == 0x80000100, "ASIDLEN=0");
+  cpu.put_csr(CSR_MENVCFGH, UINT32_MAX);
+  check(!(s->menvcfg->read() & MENVCFG_ADUE), "read-only walker");
+  cpu.put_csr(CSR_SIE, UINT32_MAX);
+  cpu.put_csr(CSR_SIP, UINT32_MAX);
+  check(cpu.get_csr(CSR_SIE) == 0x222 && !cpu.get_csr(CSR_SIP) &&
+        !cpu.get_csr(CSR_MIE), "independent S-mode interrupts");
+  cpu.put_csr(CSR_MEDELEG, UINT32_MAX);
+  check(cpu.get_csr(CSR_MEDELEG) == 0xb3af, "exception delegation mask");
+  cpu.set_privilege(PRV_S, false);
+  sim.put(root_pte, (table >> 2) | 1);
+  sim.put(table, (pa >> 2) | 0xcf);
+  sim.put(pa, 0x02a00093);
+  s->pc = va;
+  cpu.step(1);
+  check(s->last_inst_pc == va && s->XPR[1] == 42 &&
+        sim.last_fetch_va == va + 2 && sim.last_fetch_pa == pa + 2 &&
+        sim.walks && !sim.loads && !sim.stores, "fetch / PTW / LSU separation");
+  check(mmu->ibex_fetch_address(va) == pa && !sim.loads, "virtual code inspection");
+  check(mmu->load<uint32_t>(va) == 0x02a00093 && sim.loads == 1, "data read at code address");
+  sim.put(pa + 4092, 0x1badcafe);
+  sim.put(table + 4, 0);
+  auto split = [&] { mmu->store<uint32_t>(va + 4094, 0xaabbccdd); };
+  expect_fault(CAUSE_STORE_PAGE_FAULT, va + 4096, split);
+  check(!sim.stores && mmu->load<uint32_t>(va + 4092) == 0x1badcafe,
+        "split store must translate both beats before writing");
+  constexpr uint32_t tail = pa + 8192;
+  sim.put(table + 4, (tail >> 2) | 0xc7);
+  cpu.set_pmp_num(2);
+  cpu.put_csr(CSR_PMPADDR0, tail >> 2);
+  cpu.put_csr(CSR_PMPADDR0 + 1, UINT32_MAX);
+  cpu.put_csr(CSR_PMPCFG0, 0x1f10);
+  expect_fault(CAUSE_STORE_ACCESS, va + 4096, split);
+  check(!sim.stores, "second PMP denial must not issue the first store");
+  cpu.set_pmp_num(0);
+  sim.write_error = tail;
+  expect_fault(CAUSE_STORE_ACCESS, va + 4096, split);
+  check(mmu->load<uint32_t>(va + 4092) == 0xccddcafe, "bus failure after first store");
+  sim.write_error = UINT64_MAX;
+  split();
+  check(mmu->load<uint32_t>(va + 4094) == 0xaabbccdd, "split store to disjoint pages");
+  // Repeat the permission check within a single page. A page-only split
+  // would miss a 4-byte PMP boundary at the second beat.
+  cpu.set_pmp_num(2);
+  cpu.put_csr(CSR_PMPADDR0, (pa + 4) >> 2);
+  cpu.put_csr(CSR_PMPADDR0 + 1, UINT32_MAX);
+  cpu.put_csr(CSR_PMPCFG0, 0x1f10);
+  const unsigned stores = sim.stores;
+  expect_fault(CAUSE_STORE_ACCESS, va + 4, [&] { mmu->store<uint32_t>(va + 1, 7); });
+  expect_fault(CAUSE_LOAD_ACCESS, va + 4, [&] { mmu->load<uint32_t>(va + 1); });
+  check(sim.stores == stores, "PMP-denied store crossed a word boundary");
+  cpu.set_pmp_num(0);
+  // Software A/D handling must not write a PTE even with Svadu in the
+  // supplied ISA. Permissions change only after the software repair.
+  sim.put(table, (pa >> 2) | 0x07);
+  expect_fault(CAUSE_LOAD_PAGE_FAULT, va, [&] { mmu->load<uint32_t>(va); });
+  sim.put(table, (pa >> 2) | 0x47);
+  expect_fault(CAUSE_STORE_PAGE_FAULT, va, [&] { mmu->store<uint32_t>(va, 7); });
+  check(sim.stores == stores, "walker modified a PTE");
+  sim.put(table, (pa >> 2) | 0x400000cf);
+  expect_fault(CAUSE_LOAD_ACCESS, va, [&] { mmu->load<uint32_t>(va); });
+  sim.put(root_pte, (table >> 2) | 0x40000001);
+  const unsigned walks = sim.walks;
+  expect_fault(CAUSE_FETCH_ACCESS, va, [&] { mmu->load_insn(va); });
+  check(sim.walks == walks + 1, "wide PTE address reached bus");
+  cpu.ibex_set_page_table({base + 0x100000, 0xfff00000});
+  expect_fault(CAUSE_STORE_ACCESS, va, [&] { mmu->store<uint32_t>(va, 42); });
+  check(sim.walks == walks + 1, "walker escaped its RAM window");
+  cpu.ibex_set_page_table({base, 0xfff00000});
+  sim.put(root_pte, (table >> 2) | 1);
+  sim.put(table, (pa >> 2) | 0xcf);
+  cpu.put_csr(CSR_MSTATUS, MSTATUS_TVM);
+  sim.put(pa, MATCH_SFENCE_VMA);
+  s->pc = va;
+  cpu.step(1);
+  check(s->ibex_trap && s->ibex_trap->cause == CAUSE_ILLEGAL_INSTRUCTION &&
+        s->sepc->read() == va, "Supervisor TVM trap");
+  cpu.put_csr(CSR_MSTATUS, 0);
+  cpu.set_mmu_capability(IMPL_MMU_SBARE);
+  check(!cpu.get_csr(CSR_SATP), "disabling translation clears SATP");
+  sim.put(base, MATCH_SFENCE_VMA);
+  s->pc = base;
+  cpu.step(1);
+  check(s->last_inst_pc == base && !s->ibex_trap, "SFENCE.VMA on Bare Ibex");
+}
+
 int main()
 {
   ibex_test_sim_t sim;
@@ -402,6 +534,7 @@ int main()
   check(sim.get_harts().empty(), "dangling hart after destruction");
   test_landing_pads(sim);
   test_lpe_matrix(sim);
+  test_sv32();
   cfg_t cfg;
   processor_t regular("rv32im", "MU", &cfg, &sim, 0, false, stderr, std::cerr);
   check(!regular.is_ibex() && !regular.get_mmu()->is_misaligned_enabled(),

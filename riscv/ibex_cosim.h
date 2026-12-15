@@ -14,6 +14,16 @@ inline constexpr reg_t IBEX_IRQ_MASK = 0x7fff0888;
 inline constexpr reg_t IBEX_NMI = 0x8000001f;
 inline constexpr reg_t IBEX_NMI_INTERNAL = 0xffffffe0;
 
+// Same base/mask comparison as the RTL. The zero mask selects all of
+// the 32-bit address space. The external bus never truncates a 34-bit PA.
+struct ibex_window_t {
+  uint32_t base = 0;
+  uint32_t mask = 0;
+  bool contains_word(reg_t pa) const {
+    return pa <= UINT32_MAX && !(mask & 3) && (pa & mask) == base;
+  }
+};
+
 struct ibex_cfg_t {
   bool secure = false;
   bool icache = false;
@@ -23,6 +33,7 @@ struct ibex_cfg_t {
   reg_t debug_tvec = 0x80000008;
   reg_t debug_start = 0;
   reg_t debug_end = 0; // exclusive
+  ibex_window_t page_table;
 };
 
 struct ibex_trap_t {

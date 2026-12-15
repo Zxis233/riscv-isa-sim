@@ -169,6 +169,30 @@ Set `IBEX_TRACE=1` for an instruction trace.
 IBEX_ROOT="$HOME/ibex" ../ci-tests/ibex-system
 ```
 
+### Sv32 adapter contract
+
+Use MSU privilege and `set_mmu_capability(IMPL_MMU_SV32)` for a core with
+the MMU present. SATP resets to Bare. The Ibex model has ASIDLEN=0, a
+32-bit physical bus and a read-only walker. Configure `cfg.ibex->page_table`
+or call `ibex_set_page_table({base, mask})` with the RTL PageTableBase
+and PageTableMask. The zero window defaults to the entire RV32 address
+space. The Simple System harness uses the 1 MiB region at 0x00100000.
+
+For a bus checker returning null from `addr_to_mem`, override
+`simif_t::ibex_fetch(va, pa, len, bytes)` and
+`simif_t::ibex_pte_load(pa, len, bytes)`. These return success and fill
+the supplied buffer from the physical memory image. Only `mmio_load` and
+`mmio_store` consume LSU observations. A hardware PTW can run speculatively
+or hit a different TLB entry than Spike. Use the RTL bus owner to validate
+its reads separately against the PTE image, permission and RAM window.
+An adapter which only implements the original Bare API must be updated
+before enabling translation. The stock DPI test exercises Bare mode.
+
+For split stores both translations and PMP checks precede the first
+write. Once issued, a real bus failure on the second beat can leave the
+first beat visible. `ci-tests/ibex-system` includes the two Sv32 system
+programs and injects MTIP on WFI after their timer compare is armed.
+
 Build Steps on OpenBSD
 ----------------------
 

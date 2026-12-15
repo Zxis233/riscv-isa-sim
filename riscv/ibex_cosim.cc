@@ -1,6 +1,7 @@
 // See LICENSE for license details.
 #include "processor.h"
 #include "simif.h"
+#include "mmu.h"
 #include <stdexcept>
 
 namespace {
@@ -100,6 +101,12 @@ void processor_t::ibex_set_mcycle(uint64_t value)
   state.mcycle->ibex_sync(value);
 }
 
+void processor_t::ibex_set_page_table(ibex_window_t window)
+{
+  ibex.value().page_table = window;
+  get_mmu()->flush_tlb();
+}
+
 void processor_t::ibex_reset()
 {
   state.last_inst_pc = PC_INVALID;
@@ -114,6 +121,29 @@ void processor_t::ibex_reset()
   state.mstatus->write(MSTATUS_MPIE | MSTATUS_SPIE);
   state.dcsr->prv = PRV_M;
   state.mtvec->write(1);
+  if (extension_enabled('S')) {
+    // This core has independent supervisor enables, but no S interrupt
+    // inputs. There is no software-writable alias of a machine pin.
+    constexpr reg_t delegable = MIP_SSIP | MIP_STIP | MIP_SEIP;
+    state.nonvirtual_sie = std::make_shared<masked_csr_t>(this, CSR_SIE, delegable, 0);
+    state.nonvirtual_sip = std::make_shared<const_csr_t>(this, CSR_SIP, 0);
+    state.add_csr(CSR_SIE, state.nonvirtual_sie);
+    state.add_csr(CSR_SIP, state.nonvirtual_sip);
+    state.mideleg = std::make_shared<masked_csr_t>(this, CSR_MIDELEG, delegable, 0);
+    state.add_csr(CSR_MIDELEG, state.mideleg);
+    constexpr reg_t exceptions = (1u << CAUSE_MISALIGNED_FETCH) | (1u << CAUSE_FETCH_ACCESS) |
+        (1u << CAUSE_ILLEGAL_INSTRUCTION) | (1u << CAUSE_BREAKPOINT) |
+        (1u << CAUSE_LOAD_ACCESS) | (1u << CAUSE_STORE_ACCESS) |
+        (1u << CAUSE_USER_ECALL) | (1u << CAUSE_SUPERVISOR_ECALL) |
+        (1u << CAUSE_FETCH_PAGE_FAULT) | (1u << CAUSE_LOAD_PAGE_FAULT) |
+        (1u << CAUSE_STORE_PAGE_FAULT);
+    const bool cfi = extension_enabled(EXT_ZICFILP) || extension_enabled(EXT_ZICFISS);
+    state.medeleg = std::make_shared<masked_csr_t>(this, CSR_MEDELEG,
+        exceptions | (cfi ? 1u << CAUSE_SOFTWARE_CHECK_FAULT : 0), 0);
+    state.add_csr(CSR_MEDELEG, state.medeleg);
+    if (!cfi)
+      state.csrmap.erase(CSR_SENVCFG);
+  }
   state.csrmap.erase(CSR_TINFO);
   state.csrmap.erase(CSR_TCONTROL);
   for (unsigned addr : {CSR_TDATA3, CSR_MCONTEXT, CSR_MSCONTEXT, CSR_SCONTEXT})

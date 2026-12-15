@@ -393,10 +393,20 @@ public:
   bool pmp_ok(reg_t addr, reg_t len, access_type type, reg_t mode) {
     return pmp_ok(addr, len, type, mode, false);
   }
+
+  // Translate without fetching bytes, for the adapter's instruction
+  // inspection paths. The caller handles any translation exception.
+  reg_t ibex_fetch_address(reg_t vaddr) {
+    return translate(generate_access_info(uint32_t(vaddr), FETCH, {}), 2);
+  }
 #endif
 
   int is_misaligned_enabled()
   {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    if (proc && proc->is_ibex())
+      return true;
+#endif
     return proc && proc->get_cfg().misaligned;
   }
 
@@ -486,6 +496,10 @@ private:
   {
     const size_t ptesize = sizeof(T);
 
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    if (proc->is_ibex() && !proc->get_ibex_cfg().page_table.contains_word(pte_paddr))
+      throw_access_exception(virt, addr, trap_type);
+#endif
     if (!pmp_ok(pte_paddr, ptesize, LOAD, PRV_S, false))
       throw_access_exception(virt, addr, trap_type);
 
@@ -493,6 +507,11 @@ private:
     target_endian<T> target_pte;
     if (host_pte_addr) {
       memcpy(&target_pte, host_pte_addr, ptesize);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    } else if (proc->is_ibex()) {
+      if (!sim->ibex_pte_load(pte_paddr, ptesize, (uint8_t*)&target_pte))
+        throw_access_exception(virt, addr, trap_type);
+#endif
     } else if (!mmio_load(pte_paddr, ptesize, (uint8_t*)&target_pte)) {
       throw_access_exception(virt, addr, trap_type);
     }

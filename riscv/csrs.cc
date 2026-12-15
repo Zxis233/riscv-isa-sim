@@ -1093,6 +1093,10 @@ envcfg_csr_t::envcfg_csr_t(processor_t* const proc, const reg_t addr, const reg_
 bool envcfg_csr_t::unlogged_write(const reg_t val) noexcept {
   const reg_t cbie_reserved = 2; // Reserved value of xenvcfg.CBIE
   reg_t adjusted_val = get_field(val, MENVCFG_CBIE) != cbie_reserved ? val : set_field(val, MENVCFG_CBIE, 0);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex() && address == CSR_MENVCFG)
+    adjusted_val &= ~reg_t(MENVCFG_ADUE); // Svade, the walker never writes a PTE.
+#endif
 
   const reg_t pmm_reserved = 1; // Reserved value of xseccfg.PMM
   const reg_t pmm = get_field(adjusted_val, MENVCFG_PMM);
@@ -1141,6 +1145,10 @@ bool base_atp_csr_t::satp_valid(reg_t val) const noexcept {
 }
 
 reg_t base_atp_csr_t::compute_new_satp(reg_t val) const noexcept {
+#ifdef RISCV_ENABLE_IBEX_COSIM
+  if (proc->is_ibex() && !(val & SATP32_MODE))
+    return 0; // Bare clears PPN as well as MODE.
+#endif
   reg_t rv64_ppn_mask = (reg_t(1) << (proc->paddr_bits() - PGSHIFT)) - 1;
 
   reg_t mode_mask = proc->get_xlen() == 32 ? SATP32_MODE : SATP64_MODE;
