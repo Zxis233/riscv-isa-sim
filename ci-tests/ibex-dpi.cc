@@ -61,5 +61,20 @@ int main()
   if (step(0x02a00093, 1, 41) || !riscv_cosim_get_num_errors(dut)) return 12;
   riscv_cosim_clear_errors(dut);
   spike_cosim_release(dut);
+  // Let the actual Ibex scoreboard check the faulting PC and read back
+  // the cause and tval through instructions in the machine handler.
+  pc = 0x80000080;
+  dut = static_cast<Cosim*>(spike_cosim_init("rv32im_zicfilp", &pc, &mtvec, "",
+      &pmp, &granularity, &hpm, true, true, &dm, &end));
+  if (!step(0x40000293, 5, 0x400) ||   // li t0,0x400
+      !step(0x74729073, 0, 0) ||       // csrw mseccfg,t0
+      !step(0x123453b7, 7, 0x12345000) ||
+      !step(0x00000e17, 28, 0x8000008c) ||
+      !step(0x008e00e7, 1, 0x80000094) ||
+      !step(0x23456017, 0, 0, true)) return 13;
+  pc = 0x80000000;
+  if (!step(0x342022f3, 5, 18) || !step(0x343022f3, 5, 2) ||
+      !step(0x341022f3, 5, 0x80000094) || !step(0x310022f3, 5, 0x200)) return 14;
+  spike_cosim_release(dut);
   std::cout << "Ibex DPI retirement and negative comparison passed\n";
 }

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Run the project's own architectural test images on the installed reference.
+set -euo pipefail
+: "${IBEX_ROOT:?Set IBEX_ROOT to a feat/mmu Ibex checkout}"
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -r -- "$work"' EXIT
+export RISCV_GCC=${RISCV_GCC:-riscv32-unknown-elf-gcc}
+objcopy=${RISCV_OBJCOPY:-$("$RISCV_GCC" -print-prog-name=objcopy)}
+read -ra flags <<<"$(pkg-config --cflags --libs riscv-riscv)"
+"${CXX:-c++}" -std=c++20 -O2 "$here/ibex-system.cc" "${flags[@]}" -o "$work/run"
+cd "$IBEX_ROOT/dv/sv32"
+python3 -B - "$work" <<'PY'
+import os
+import sys
+from pathlib import Path
+from run import build_elf
+
+gcc = os.environ["RISCV_GCC"]
+for name in ("bare", "lp", "lp-c"):
+    out = Path(sys.argv[1]) / name
+    out.mkdir()
+    build_elf(gcc, out, "bare" if name == "bare" else "cached",
+              name.endswith("-c"), True)
+PY
+cd "$work"
+run_image() {
+    "$objcopy" -O binary "$1/system.elf" "$1/system.bin"
+    ./run "$1/system.bin" "$2" "$3" "$4" "$5"
+}
+run_image bare rv32im_zicfilp "BARE ZICFILP PASS" 8 bare
+run_image lp rv32im_zicfilp "SV32 ZICFILP PASS" 8 sv32
+run_image lp-c rv32imc_zicfilp "SV32 ZICFILP PASS" 8 sv32

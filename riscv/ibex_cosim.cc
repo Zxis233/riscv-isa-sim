@@ -27,8 +27,12 @@ const cfg_t& simif_t::prepare_ibex(const isa_parser_t& isa, uint32_t id)
 
   ibex_isa = isa.get_isa_string();
   ibex_cfg.isa = ibex_isa.c_str();
-  ibex_cfg.priv = isa.extension_enabled('S') ? "MSU" :
-                  isa.extension_enabled('U') ? "MU" : "M";
+  // feat/mmu has S-mode even in a Bare build. Old DPI clients construct
+  // the parser with "MU" and supply only the ISA string for CFI cores.
+  const bool supervisor = isa.extension_enabled('S') ||
+                          isa.extension_enabled(EXT_ZICFILP) ||
+                          isa.extension_enabled(EXT_ZICFISS);
+  ibex_cfg.priv = supervisor ? "MSU" : isa.extension_enabled('U') ? "MU" : "M";
   ibex_cfg.hartids = {id};
   ibex_cfg.misaligned = true;
   ibex_cfg.trigger_count = 1;
@@ -168,12 +172,16 @@ void processor_t::ibex_record_trap(trap_t& t, reg_t epc)
 void processor_t::ibex_retire(reg_t pc, insn_t insn)
 {
   state.last_inst_pc = pc;
+  // Debug code runs at M privilege, but an indirect debug jump must not
+  // create an expectation. DRET has already left debug mode at this point.
+  if (state.debug_mode)
+    state.elp = elp_t::NO_LP_EXPECTED;
   if (insn.bits() == MATCH_MRET || insn.bits() == MATCH_SRET) {
     auto& control = state.csrmap.at(CSR_CPUCTRLSTS);
     control->write(control->read() & ~reg_t(0x40));
   }
   if (insn.bits() == MATCH_MRET && ibex_mstack) {
-    constexpr reg_t saved = MSTATUS_MPP | MSTATUS_MPIE;
+    constexpr reg_t saved = MSTATUS_MPP | MSTATUS_MPIE | MSTATUS_MPELP;
     state.mstatus->write((state.mstatus->read() & ~saved) | (ibex_mstack->mstatus & saved));
     state.mepc->write(ibex_mstack->mepc);
     state.mcause->write(ibex_mstack->mcause);

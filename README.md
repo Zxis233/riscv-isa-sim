@@ -154,6 +154,21 @@ map. No interrupt pins are driven unless injected by a simulator client.
 The target program must configure PMP before entering a lower privilege
 mode when regions are present. Use `--log-commits` to emit a text trace.
 
+Add `_zicfilp` to the ISA to model landing pads. On the legacy DPI path
+CFI configurations select MSU even if an older client supplies MU. This
+allows independent M, S and U enable bits. The application still needs
+to configure the relevant CSRs. The Ibex execution path checks the fetched
+instruction once and preserves saved ELP across recoverable NMIs.
+
+With the feat/mmu tree and its RV32 compiler on PATH, the following also
+runs its actual Simple System test programs against the installed Spike
+library. The C callback test needs a compiler with `zicfilp_label` support.
+Set `IBEX_TRACE=1` for an instruction trace.
+
+```sh
+IBEX_ROOT="$HOME/ibex" ../ci-tests/ibex-system
+```
+
 Build Steps on OpenBSD
 ----------------------
 

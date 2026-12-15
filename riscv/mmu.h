@@ -313,6 +313,12 @@ public:
     insn_bits_t insn = fetch_insn_parcel(addr);
 
     int length = insn_length(insn);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+    // Ibex has ILEN=32. An unsupported long encoding at a page boundary
+    // must not fetch a third parcel and mask an LPAD or illegal trap.
+    if (proc->is_ibex() && length > 4)
+      length = 4;
+#endif
 
     if (likely(length == 4)) {
       insn |= (insn_bits_t)fetch_insn_parcel(addr + 2) << 16;

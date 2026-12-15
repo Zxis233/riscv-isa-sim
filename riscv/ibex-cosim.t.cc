@@ -9,6 +9,11 @@ class ibex_test_sim_t : public simif_t {
 public:
   char* addr_to_mem(reg_t) override { return nullptr; }
   std::map<reg_t, uint8_t> memory;
+  unsigned parcels = 0;
+  bool mmio_fetch(reg_t addr, size_t len, uint8_t* bytes) override {
+    ++parcels;
+    return mmio_load(addr, len, bytes);
+  }
   bool mmio_load(reg_t addr, size_t len, uint8_t* bytes) override {
     for (size_t i = 0; i < len; ++i) {
       auto byte = memory.find(addr + i);
@@ -195,6 +200,183 @@ static void test_debug(ibex_test_sim_t& sim, processor_t& cpu)
   cpu.reset();
 }
 
+static void test_landing_pads(ibex_test_sim_t& sim)
+{
+  isa_parser_t isa("rv32imc_zicfilp", "MU");
+  processor_t cpu(&isa, DEFAULT_VARCH, &sim, 0, false, nullptr, std::cerr);
+  cpu.set_mmu_capability(IMPL_MMU_SBARE);
+  cpu.set_pmp_num(0);
+  auto* s = cpu.get_state();
+  constexpr reg_t dst = base + 0x200;
+  constexpr reg_t handler = base + 0x400;
+  constexpr uint32_t lpad = 0x12345017;
+  const auto expected = elp_t::LP_EXPECTED;
+  const auto clear = elp_t::NO_LP_EXPECTED;
+  check(cpu.extension_enabled('S'), "independent S and U landing pad controls");
+  cpu.put_csr(CSR_MSECCFG, MSECCFG_MLPE);
+  s->mtvec->write(handler);
+  auto jump = [&](unsigned rs1, reg_t target) {
+    sim.put(base, (rs1 << 15) | 0xe7); // jalr x1,0(rs1)
+    s->XPR.write(rs1, target);
+    s->pc = base;
+    cpu.step(1);
+    check(s->last_inst_pc == base && s->pc == target, "JALR");
+  };
+  for (unsigned rs1 : {1, 5, 7}) {
+    jump(rs1, dst);
+    check(s->elp == clear, "exempt JALR source");
+  }
+  s->XPR.write(7, 0x123455a5);
+  for (uint32_t word : {lpad, 0x17u}) {
+    sim.put(dst, word);
+    jump(28, dst);
+    check(s->elp == expected, "protected indirect call");
+    sim.parcels = 0;
+    cpu.step(1);
+    check(s->last_inst_pc == dst && s->elp == clear && sim.parcels == 2,
+          "matching or wildcard LPAD fetch");
+  }
+  for (uint32_t word : {0x23456017u, 0x00150513u, 0xffffffffu}) {
+    sim.put(dst, word);
+    jump(28, dst);
+    cpu.step(1);
+    check(s->last_inst_pc == PC_INVALID && s->ibex_trap && s->ibex_trap->pc == dst &&
+          s->ibex_trap->cause == 18 && s->ibex_trap->tval == 2 &&
+          s->mepc->read() == dst && s->mtval->read() == 2 && s->XPR[10] == 0 &&
+          s->elp == clear && (s->mstatus->read() & MSTATUS_MPELP), "landing pad fault");
+    // Enter an NMI while the outer handler owns MPELP.
+    s->nmi = true;
+    cpu.step(1);
+    check(!(s->mstatus->read() & MSTATUS_MPELP), "NMI overwrites MPELP");
+    sim.put(handler + 4 * 31, MATCH_MRET);
+    cpu.step(1);
+    check(s->pc == handler && s->elp == clear && (s->mstatus->read() & MSTATUS_MPELP),
+          "NMI restores saved MPELP");
+    sim.put(handler, MATCH_MRET);
+    cpu.step(1);
+    check(s->pc == dst && s->elp == expected && !(s->mstatus->read() & MSTATUS_MPELP),
+          "MRET restores ELP");
+    sim.put(dst, lpad);
+    cpu.step(1);
+    check(s->elp == clear && s->last_inst_pc == dst, "repaired LPAD");
+  }
+  sim.put(dst + 2, lpad);
+  jump(28, dst + 2);
+  cpu.step(1);
+  check(s->mcause->read() == 18 && s->mepc->read() == dst + 2,
+        "halfword-aligned LPAD is invalid");
+  jump(28, dst + 0x10000);
+  cpu.step(1);
+  check(s->mcause->read() == CAUSE_FETCH_ACCESS && (s->mstatus->read() & MSTATUS_MPELP),
+        "fetch error takes priority over software check");
+
+  sim.put(dst, lpad);
+  jump(28, dst);
+  sim.put(0x80000000, 0x000e0067); // jr x28 in debug
+  s->XPR.write(28, 0x80000004);
+  sim.put(0x80000004, MATCH_DRET);
+  cpu.halt_request = processor_t::HR_REGULAR;
+  cpu.step(1);
+  cpu.halt_request = processor_t::HR_NONE;
+  check(s->debug_mode && s->dcsr->pelp == expected && s->elp == clear,
+        "debug entry and debug-mode JALR");
+  cpu.step(1);
+  check(!s->debug_mode && s->pc == dst && s->elp == expected, "DRET restores ELP");
+  cpu.step(1);
+  check(s->elp == clear && s->last_inst_pc == dst, "DRET retry");
+
+  // With S implemented, senvcfg controls U regardless of menvcfg.LPE.
+  // Trap from U to S and return to the repaired instruction.
+  s->nonvirtual_stvec->write(handler);
+  cpu.put_csr(CSR_MEDELEG, 1u << CAUSE_SOFTWARE_CHECK_FAULT);
+  cpu.put_csr(CSR_MENVCFG, 0);
+  cpu.put_csr(CSR_SENVCFG, SENVCFG_LPE);
+  cpu.set_privilege(PRV_U, false);
+  sim.put(dst, 0x00150513);
+  jump(28, dst);
+  cpu.step(1);
+  check(s->prv == PRV_S && s->pc == handler && s->scause->read() == 18 &&
+        s->sepc->read() == dst && s->stval->read() == 2 &&
+        (s->sstatus->read() & SSTATUS_SPELP) && s->elp == clear, "delegated U LPAD fault");
+  sim.put(handler, MATCH_SRET);
+  cpu.step(1);
+  check(s->prv == PRV_U && s->elp == expected && !(s->sstatus->read() & SSTATUS_SPELP),
+        "SRET consumes saved SPELP");
+  sim.put(dst, lpad);
+  cpu.step(1);
+  check(s->last_inst_pc == dst && s->elp == clear, "SRET retry");
+  cpu.put_csr(CSR_SENVCFG, 0);
+  cpu.put_csr(CSR_MENVCFG, MENVCFG_LPE);
+  jump(28, dst);
+  check(s->elp == clear, "U landing pads disabled");
+  cpu.set_privilege(PRV_S, false);
+  jump(28, dst);
+  check(s->elp == expected, "S landing pads enabled independently");
+  cpu.step(1);
+  check(s->elp == clear, "S landing pad consumed");
+  for (unsigned op : {0x8e02u, 0x9e02u}) { // c.jr t3 and c.jalr t3
+    sim.put(base, op);
+    s->pc = base;
+    s->XPR.write(28, dst);
+    cpu.step(1);
+    check(s->pc == dst && s->elp == expected, "compressed indirect control transfer");
+    cpu.step(1);
+    check(s->elp == clear && s->last_inst_pc == dst, "compressed transfer LPAD");
+  }
+
+  // The target privilege may have disabled LPE while servicing a fault.
+  s->pc = handler;
+  s->mstatus->write(MSTATUS_SPELP);
+  s->sepc->write(dst);
+  cpu.step(1);
+  check(s->prv == PRV_U && s->elp == clear && !(s->mstatus->read() & MSTATUS_SPELP),
+        "return to U with LPE disabled");
+}
+
+static void test_lpe_matrix(ibex_test_sim_t& sim)
+{
+  cfg_t cfg;
+  cfg.ibex.emplace();
+  cfg.pmpregions = 0;
+  processor_t cpu("rv32im_zicfilp", "MSU", &cfg, &sim, 0, false, nullptr, std::cerr);
+  auto* s = cpu.get_state();
+  sim.put(base, MATCH_MRET);
+  sim.put(base + 4, MATCH_SRET);
+  sim.put(base + 8, MATCH_DRET);
+  for (unsigned lpe = 0; lpe < 8; ++lpe) {
+    for (unsigned prv : {PRV_M, PRV_S, PRV_U}) {
+      const bool enabled = lpe & (prv == PRV_M ? 4 : prv == PRV_S ? 2 : 1);
+      for (bool saved : {false, true}) {
+        const auto elp = saved && enabled ? elp_t::LP_EXPECTED : elp_t::NO_LP_EXPECTED;
+        cpu.reset();
+        cpu.put_csr(CSR_MSECCFG, lpe & 4 ? MSECCFG_MLPE : 0);
+        cpu.put_csr(CSR_MENVCFG, lpe & 2 ? MENVCFG_LPE : 0);
+        cpu.put_csr(CSR_SENVCFG, lpe & 1 ? SENVCFG_LPE : 0);
+        s->pc = base;
+        s->mstatus->write((prv << 11) | (saved ? MSTATUS_MPELP : 0));
+        cpu.step(1);
+        check(s->prv == prv && s->elp == elp && !(s->mstatus->read() & MSTATUS_MPELP),
+              "MRET destination LPE");
+        s->elp = elp_t::NO_LP_EXPECTED;
+        cpu.set_privilege(PRV_M, false);
+        s->debug_mode = true;
+        s->pc = base + 8;
+        cpu.put_csr(CSR_DCSR, prv | (saved ? DCSR_PELP : 0));
+        cpu.step(1);
+        check(s->prv == prv && s->elp == elp && !s->debug_mode, "DRET destination LPE");
+        if (prv == PRV_M) continue;
+        s->elp = elp_t::NO_LP_EXPECTED;
+        cpu.set_privilege(PRV_S, false);
+        s->pc = base + 4;
+        s->sstatus->write((prv == PRV_S ? SSTATUS_SPP : 0) | (saved ? SSTATUS_SPELP : 0));
+        cpu.step(1);
+        check(s->prv == prv && s->elp == elp && !(s->sstatus->read() & SSTATUS_SPELP),
+              "SRET destination LPE");
+      }
+    }
+  }
+}
+
 int main()
 {
   ibex_test_sim_t sim;
@@ -218,6 +400,8 @@ int main()
     test_debug(sim, cpu);
   }
   check(sim.get_harts().empty(), "dangling hart after destruction");
+  test_landing_pads(sim);
+  test_lpe_matrix(sim);
   cfg_t cfg;
   processor_t regular("rv32im", "MU", &cfg, &sim, 0, false, stderr, std::cerr);
   check(!regular.is_ibex() && !regular.get_mmu()->is_misaligned_enabled(),

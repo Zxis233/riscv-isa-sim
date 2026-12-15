@@ -281,7 +281,12 @@ void processor_t::step(size_t n)
     {
       take_pending_interrupt();
 
-      check_if_lpad_required();
+#ifdef RISCV_ENABLE_IBEX_COSIM
+      // The Ibex path always records register writes. Check the same
+      // bytes it executes, so an MMIO fetch/error is consumed only once.
+      if (!is_ibex())
+#endif
+        check_if_lpad_required();
 
       if (unlikely(slow_path()))
       {
@@ -316,6 +321,10 @@ void processor_t::step(size_t n)
 
           in_wfi = false;
           insn_fetch_t fetch = mmu->load_insn(pc);
+#ifdef RISCV_ENABLE_IBEX_COSIM
+          if (is_ibex() && state.elp == elp_t::LP_EXPECTED)
+            software_check((fetch.insn.bits() & MASK_LPAD) == MATCH_LPAD, LANDING_PAD_FAULT);
+#endif
           if (debug && !state.serialized)
             disasm(fetch.insn);
           pc = execute_insn_logged(this, pc, fetch);
