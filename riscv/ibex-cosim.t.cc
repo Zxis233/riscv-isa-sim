@@ -1,6 +1,7 @@
 // See LICENSE for license details.
 #include "processor.h"
 #include "mmu.h"
+#include "disasm.h"
 #include <iostream>
 #include <stdexcept>
 
@@ -524,6 +525,25 @@ static void test_sv32()
   check(sim.memory[base + 3] == 0x42, "Bare allows first beat before second PMP fault");
 }
 
+static void test_shadow_disassembly()
+{
+  // SSPUSH uses two encodings in the MOP.RR.7 space. Other encodings
+  // remain MOPs, as do the two PUSH encodings on a Zimop-only hart.
+  for (bool shadow : {false, true}) {
+    isa_parser_t isa(shadow ? "rv32im_zicfiss" : "rv32im_zimop", "MSU", true);
+    for (bool strict : {false, true}) {
+      disassembler_t disasm(&isa, strict);
+      for (uint32_t push : {MATCH_SSPUSH_X1, MATCH_SSPUSH_X5}) {
+        const auto* result = disasm.lookup(push);
+        check(result && std::string(result->get_name()) == (shadow ? "sspush" : "mop.rr.7"),
+              "SSPUSH disassembly must respect Zicfiss");
+      }
+      const auto* other = disasm.lookup(MATCH_MOP_RR_7 | (6u << 20));
+      check(other && std::string(other->get_name()) == "mop.rr.7", "Zimop fallback");
+    }
+  }
+}
+
 static void test_shadow_stack()
 {
   ibex_test_sim_t sim;
@@ -680,6 +700,7 @@ int main()
   test_landing_pads(sim);
   test_lpe_matrix(sim);
   test_sv32();
+  test_shadow_disassembly();
   test_shadow_stack();
   test_pmp_shadow_stack();
   {
